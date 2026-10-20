@@ -1,0 +1,9 @@
+TransactionID,Region,Product,SalesAmount,UnitsSold,IsReturned
+TRX-1001,North,Enterprise Suite,4500.00,3,false
+TRX-1002,South,Analytics Standard,1200.50,1,false
+TRX-1003,East,Cloud Connector,,2,true
+TRX-1004,West,Enterprise Suite,4500.00,3,false
+TRX-1005,North,Security Shield,850.00,5,false
+TRX-1001,North,Enterprise Suite,4500.00,3,false
+TRX-1007,South,,3200.00,4,false
+TRX-1008,East,Support Plan,600.00,1,false

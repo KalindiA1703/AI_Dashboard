@@ -1,0 +1,17 @@
+Employee_ID,Department,Gender,Business_Travel,Performance_Rating,Salary,Monthly_Revenue,Attrition
+EMP-101,Engineering,Female,Travel_Rarely,High,115000,145000,No
+EMP-102,Sales,Male,Travel_Frequently,Medium,82000,210000,Yes
+EMP-103,Sales,Female,Travel_Rarely,High,88000,240000,No
+EMP-104,Marketing,Male,Non_Travel,Medium,76000,98000,No
+EMP-105,Engineering,Male,Travel_Rarely,High,120000,160000,No
+EMP-106,Engineering,Female,Travel_Frequently,Outstanding,130000,175000,No
+EMP-107,Sales,Male,Travel_Rarely,Low,72000,130000,Yes
+EMP-108,Marketing,Female,Travel_Rarely,High,84000,115000,Yes
+EMP-109,Finance,Male,Non_Travel,High,95000,110000,No
+EMP-110,Finance,Female,Travel_Rarely,Outstanding,102000,125000,No
+EMP-111,Sales,Female,Travel_Frequently,High,91000,265000,No
+EMP-112,Engineering,Male,Travel_Rarely,Medium,108000,140000,No
+EMP-113,Sales,Male,Travel_Rarely,Medium,79000,195000,No
+EMP-114,Marketing,Female,Travel_Frequently,Low,71000,89000,Yes
+EMP-115,Finance,Male,Travel_Rarely,High,98000,118000,No
+EMP-116,Engineering,Female,Non_Travel,High,112000,150000,No

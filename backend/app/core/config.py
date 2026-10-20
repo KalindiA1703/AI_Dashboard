@@ -3,14 +3,23 @@
 from pathlib import Path
 from pydantic import BaseModel, Field
 
+import os
+from dotenv import load_dotenv
+
 # Workspace base directory
 BASE_DIR = Path(__file__).resolve().parent.parent.parent
-DATA_DIR = BASE_DIR / "data"
+load_dotenv(BASE_DIR / ".env")
+DATA_DIR = Path(os.getenv("DATA_PATH", str(BASE_DIR / "data")))
 
 class Settings(BaseModel):
     # Network boundaries (DL-010)
-    HOST: str = "127.0.0.1"
-    PORT: int = 8000
+    HOST: str = os.getenv("HOST", "127.0.0.1")
+    PORT: int = int(os.getenv("PORT", "8001"))
+    CORS_ORIGINS: list[str] = (
+        [o.strip() for o in os.getenv("CORS_ORIGINS").split(",") if o.strip()]
+        if os.getenv("CORS_ORIGINS")
+        else ["http://127.0.0.1:5174", "http://localhost:5174"]
+    )
     
     # Ingestion limits (DL-015, NFR-001)
     MAX_UPLOAD_BYTES: int = 50 * 1024 * 1024  # 50 MiB strict streaming limit

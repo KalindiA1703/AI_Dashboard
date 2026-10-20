@@ -7,13 +7,23 @@ from contextlib import asynccontextmanager
 from typing import AsyncGenerator
 from fastapi import FastAPI, UploadFile, File, Form, HTTPException, status
 from fastapi.middleware.cors import CORSMiddleware
-from fastapi.responses import JSONResponse
+from fastapi.responses import JSONResponse, StreamingResponse, FileResponse
+import io
+import re
+from pathlib import Path
 
 from app.core.config import settings
 from app.core.security import SecurityValidationError
 from app.services.ingestion import IngestionService, IngestionLimitExceededError, DataFormatError
 from app.services.decimal_check import ExcessDecimalPrecisionError
 from app.services.storage import StorageEngine
+from app.services.serialization import (
+    SafeJSONResponse,
+    sanitize_for_json,
+    sanitize_dataframe_records,
+    sanitize_value_for_json,
+    sanitize_dataframe_for_storage,
+)
 
 @asynccontextmanager
 async def lifespan(app: FastAPI) -> AsyncGenerator[None, None]:
@@ -25,18 +35,14 @@ async def lifespan(app: FastAPI) -> AsyncGenerator[None, None]:
 app = FastAPI(
     title="AI-Guided Analytics Platform API",
     version="1.0.0",
-    lifespan=lifespan
+    lifespan=lifespan,
+    default_response_class=SafeJSONResponse
 )
 
-# DL-010: Restrict CORS to localhost only
+# DL-010: Restrict CORS to localhost only (V3 frontend)
 app.add_middleware(
     CORSMiddleware,
-    allow_origins=[
-        "http://127.0.0.1:5173",
-        "http://localhost:5173",
-        "http://127.0.0.1:3000",
-        "http://localhost:3000"
-    ],
+    allow_origins=settings.CORS_ORIGINS,
     allow_credentials=True,
     allow_methods=["GET", "POST", "PUT", "DELETE"],
     allow_headers=["*"],
@@ -96,11 +102,11 @@ async def upload_dataset(
 
     # 2. Parse and inspect
     try:
-        inspection = ingestion_service.parse_and_inspect_csv(
+        inspection = ingestion_service.parse_and_inspect_dataset(
             file_path=original_path,
             dataset_name=display_name
         )
-        return JSONResponse(status_code=status.HTTP_201_CREATED, content=inspection)
+        return SafeJSONResponse(status_code=status.HTTP_201_CREATED, content=sanitize_for_json(inspection))
     except ExcessDecimalPrecisionError as e:
         raise HTTPException(
             status_code=status.HTTP_422_UNPROCESSABLE_ENTITY,
@@ -117,7 +123,699 @@ async def upload_dataset(
             detail=str(e)
         )
     except Exception as e:
+        import logging
+        logging.getLogger(__name__).exception("Dataset processing failure: %s", e)
+        error_msg = str(e)
+        if "JSON serializable" in error_msg or "Timestamp" in error_msg:
+            user_detail = "Dataset serialization encountered an unsupported data format. Please verify date and numeric columns."
+        elif "openpyxl" in error_msg.lower() or "badzipfile" in error_msg.lower():
+            user_detail = "The uploaded Excel workbook appears corrupted or unreadable. Please save as a standard .xlsx or .csv and try again."
+        else:
+            user_detail = f"Dataset processing failed: {error_msg}. Please check that the file is not corrupted and contains valid tabular data."
         raise HTTPException(
             status_code=status.HTTP_500_INTERNAL_SERVER_ERROR,
-            detail=f"Dataset processing failed: {e}"
+            detail=user_detail
         )
+
+from pydantic import BaseModel, Field
+from typing import Dict, Any, List, Optional
+import json
+import pandas as pd
+import uuid
+from app.services.cleaning import profile_data_quality, get_profiling_report, execute_cleaning_action, CleaningValidationError
+from app.services.storage import compute_file_sha256, flush_file
+from app.services.fingerprint import compute_logical_fingerprint
+
+class CleaningPreviewRequest(BaseModel):
+    action: str
+    params: Dict[str, Any] = Field(default_factory=dict)
+
+class CleaningApplyRequest(BaseModel):
+    action: str
+    params: Dict[str, Any] = Field(default_factory=dict)
+    approved: bool = False
+
+def get_dataset_inspection_dict(dataset_id: str) -> Dict[str, Any]:
+    """Helper to compute inspection dictionary for current working dataset."""
+    working_file = settings.DATA_PATH / f"working_{dataset_id}.parquet"
+    if not working_file.exists():
+        raise HTTPException(status_code=404, detail="Dataset working file not found.")
+
+    storage = StorageEngine()
+    with storage._get_connection() as conn:
+        cur = conn.execute("SELECT * FROM datasets WHERE id = ?", (dataset_id,))
+        ds_row = cur.fetchone()
+        if not ds_row:
+            raise HTTPException(status_code=404, detail="Dataset metadata not found.")
+
+    df = pd.read_parquet(working_file)
+    row_count = len(df)
+    cols = df.columns.tolist()
+
+    column_metrics = []
+    for col in cols:
+        null_count = int(df[col].isna().sum())
+        dtype_str = str(df[col].dtype)
+        null_pct = round((null_count / row_count * 100), 2) if row_count > 0 else 0.0
+        column_metrics.append({
+            "name": col,
+            "type": dtype_str,
+            "null_count": null_count,
+            "null_percentage": null_pct,
+        })
+
+    duplicate_rows_count = int(df.duplicated().sum())
+    state_index, epoch_index = storage.get_dataset_active_state(dataset_id)
+    logical_fp = compute_logical_fingerprint(cols, df.values.tolist())
+    working_hash = compute_file_sha256(working_file)
+
+    sample_rows = sanitize_dataframe_records(df, limit=10)
+
+    # Generate quality issues
+    issues = profile_data_quality(df)
+
+    return sanitize_for_json({
+        "dataset_id": dataset_id,
+        "dataset_name": ds_row["name"],
+        "original_filename": ds_row["original_filename"],
+        "original_hash": ds_row["original_hash"],
+        "working_hash": working_hash,
+        "logical_fingerprint": logical_fp,
+        "state_index": state_index,
+        "epoch_index": epoch_index,
+        "row_count": row_count,
+        "column_count": len(cols),
+        "columns": column_metrics,
+        "duplicate_rows_count": duplicate_rows_count,
+        "header_metadata": [],
+        "quality_warnings": [
+            {
+                "level": "warning" if i["severity"] == "confirmed_issue" else "info",
+                "category": i["category"],
+                "message": i["description"],
+                "suggested_action": i["recommended_actions"][0]["label"] if i.get("recommended_actions") else "Review"
+            }
+            for i in issues
+        ],
+        "sample_rows": sample_rows
+    })
+
+@app.get("/api/datasets/{dataset_id}")
+def get_dataset(dataset_id: str):
+    """Retrieve full inspection metadata for a dataset."""
+    return SafeJSONResponse(content=get_dataset_inspection_dict(dataset_id))
+
+@app.get("/api/datasets/{dataset_id}/profile")
+def get_dataset_quality_profile(dataset_id: str, key_column: Optional[str] = None):
+    """Compute and return data quality issues, checks performed, and actionable recommendations."""
+    working_file = settings.DATA_PATH / f"working_{dataset_id}.parquet"
+    if not working_file.exists():
+        raise HTTPException(status_code=404, detail="Dataset working file not found.")
+
+    df = pd.read_parquet(working_file)
+    report = get_profiling_report(df, key_column=key_column)
+    return {"dataset_id": dataset_id, **report}
+
+@app.post("/api/datasets/{dataset_id}/clean/preview")
+def preview_cleaning_operation(dataset_id: str, req: CleaningPreviewRequest):
+    """Preview a cleaning transformation without mutating the dataset."""
+    working_file = settings.DATA_PATH / f"working_{dataset_id}.parquet"
+    if not working_file.exists():
+        raise HTTPException(status_code=404, detail="Dataset working file not found.")
+
+    df = pd.read_parquet(working_file)
+    try:
+        new_df, affected_count, summary = execute_cleaning_action(df, req.action, req.params)
+    except CleaningValidationError as e:
+        raise HTTPException(status_code=400, detail=str(e))
+    except Exception as e:
+        raise HTTPException(status_code=500, detail=f"Preview calculation failed: {e}")
+
+    sample_before = sanitize_dataframe_records(df, limit=5)
+    sample_after = sanitize_dataframe_records(new_df, limit=5)
+
+    return sanitize_for_json({
+        "action": req.action,
+        "affected_row_count": affected_count,
+        "rows_unchanged": max(0, len(new_df) - affected_count if req.action != "remove_duplicates" else len(new_df)),
+        "summary": summary,
+        "rows_before": len(df),
+        "rows_after": len(new_df),
+        "preview_before": sample_before,
+        "preview_after": sample_after
+    })
+
+@app.post("/api/datasets/{dataset_id}/clean/apply")
+def apply_cleaning_operation(dataset_id: str, req: CleaningApplyRequest):
+    """Apply a cleaning transformation with explicit user approval and durable checkpointing."""
+    if not req.approved:
+        raise HTTPException(
+            status_code=status.HTTP_400_BAD_REQUEST,
+            detail="Explicit user approval is strictly required to apply a transformation."
+        )
+
+    working_file = settings.DATA_PATH / f"working_{dataset_id}.parquet"
+    if not working_file.exists():
+        raise HTTPException(status_code=404, detail="Dataset working file not found.")
+
+    storage = StorageEngine()
+
+    # Verify dataset status is not locked in RECOVERY_REQUIRED
+    with storage._get_connection() as conn:
+        cur = conn.execute("SELECT status FROM datasets WHERE id = ?", (dataset_id,))
+        row = cur.fetchone()
+        if not row:
+            raise HTTPException(status_code=404, detail="Dataset record not found.")
+        if row["status"] == "RECOVERY_REQUIRED":
+            raise HTTPException(
+                status_code=status.HTTP_423_LOCKED,
+                detail="Dataset is locked in RECOVERY_REQUIRED status. No modifications permitted."
+            )
+
+    df = pd.read_parquet(working_file)
+    curr_state, curr_epoch = storage.get_dataset_active_state(dataset_id)
+    next_state = curr_state + 1
+    h_before = compute_file_sha256(working_file)
+
+    # 1. Stage 1: Commit intent to SQLite with action and parameters
+    op_id = f"op_clean_{uuid.uuid4().hex[:8]}"
+    storage.stage_operation_stage_1(
+        op_id=op_id,
+        dataset_id=dataset_id,
+        state_from=curr_state,
+        state_to=next_state,
+        before_hash=h_before,
+        action=req.action,
+        parameters=json.dumps(req.params)
+    )
+
+    # 2. In-memory transformation
+    try:
+        new_df, affected_count, summary = execute_cleaning_action(df, req.action, req.params)
+    except CleaningValidationError as e:
+        with storage._get_connection() as conn:
+            conn.execute("UPDATE operations SET status = 'ABORTED' WHERE op_id = ?", (op_id,))
+        raise HTTPException(status_code=400, detail=str(e))
+    except Exception as e:
+        with storage._get_connection() as conn:
+            conn.execute("UPDATE operations SET status = 'ABORTED' WHERE op_id = ?", (op_id,))
+        raise HTTPException(status_code=500, detail=f"Transformation execution failed: {e}")
+
+    # 3. Stage 2: Write temporary parquet and compute H_AFTER
+    tmp_working = working_file.with_suffix(".tmp")
+    storage_new_df = sanitize_dataframe_for_storage(new_df)
+    storage_new_df.to_parquet(tmp_working, index=False, engine="pyarrow")
+    flush_file(tmp_working)
+    h_after = compute_file_sha256(tmp_working)
+
+    storage.stage_operation_stage_2(op_id, expected_after_hash=h_after)
+
+    # 4. Atomic replace
+    import os
+    os.replace(str(tmp_working), str(working_file))
+    flush_file(working_file)
+
+    # 5. Create durable checkpoint snapshot for the new state
+    cp_filename, cp_hash, cp_size = storage.create_checkpoint(
+        dataset_id=dataset_id,
+        state_index=next_state,
+        epoch_index=curr_epoch,
+        source_path=working_file
+    )
+
+    # 6. Mark operation APPLIED with affected row count and summary
+    with storage._get_connection() as conn:
+        conn.execute(
+            "UPDATE operations SET status = 'APPLIED', affected_rows = ?, summary = ? WHERE op_id = ?",
+            (affected_count, summary, op_id)
+        )
+
+    # Return updated dataset inspection
+    updated_inspection = get_dataset_inspection_dict(dataset_id)
+    updated_inspection["operation_summary"] = summary
+    updated_inspection["affected_row_count"] = affected_count
+
+    return SafeJSONResponse(status_code=status.HTTP_200_OK, content=updated_inspection)
+
+@app.post("/api/datasets/{dataset_id}/undo")
+def undo_dataset_operation(dataset_id: str):
+    """Revert the working dataset to the previous verified checkpoint."""
+    working_file = settings.DATA_PATH / f"working_{dataset_id}.parquet"
+    if not working_file.exists():
+        raise HTTPException(status_code=404, detail="Dataset working file not found.")
+
+    storage = StorageEngine()
+    try:
+        undo_res = storage.undo_last_operation(dataset_id, working_file)
+    except ValueError as e:
+        raise HTTPException(status_code=400, detail=str(e))
+    except RuntimeError as e:
+        raise HTTPException(status_code=500, detail=str(e))
+
+    updated_inspection = get_dataset_inspection_dict(dataset_id)
+    updated_inspection["undo_info"] = undo_res
+    return SafeJSONResponse(status_code=status.HTTP_200_OK, content=updated_inspection)
+
+@app.get("/api/datasets/{dataset_id}/history")
+def get_dataset_history(dataset_id: str):
+    """Retrieve full audit trail of transformations for a dataset."""
+    storage = StorageEngine()
+    history = storage.get_operation_history(dataset_id)
+    return {"dataset_id": dataset_id, "history": history}
+
+@app.get("/api/datasets/{dataset_id}/export")
+def export_dataset(dataset_id: str, format: str = "xlsx"):
+    """Export the cleaned working dataset as an Excel (.xlsx) or CSV file."""
+    working_file = settings.DATA_PATH / f"working_{dataset_id}.parquet"
+    if not working_file.exists():
+        raise HTTPException(status_code=404, detail="Dataset working file not found.")
+
+    storage = StorageEngine()
+    with storage._get_connection() as conn:
+        cur = conn.execute("SELECT * FROM datasets WHERE id = ?", (dataset_id,))
+        ds_row = cur.fetchone()
+        if not ds_row:
+            raise HTTPException(status_code=404, detail="Dataset metadata not found.")
+
+    df = pd.read_parquet(working_file)
+    state_index, _ = storage.get_dataset_active_state(dataset_id)
+
+    orig_name = Path(ds_row["original_filename"]).stem
+    clean_stem = re.sub(r'[^a-zA-Z0-9_\-]', '_', orig_name)
+
+    fmt = format.lower().strip()
+    if fmt in ["xlsx", "excel"]:
+        buf = io.BytesIO()
+        with pd.ExcelWriter(buf, engine="openpyxl") as writer:
+            df.to_excel(writer, index=False, sheet_name="Cleaned Data")
+        buf.seek(0)
+        filename = f"cleaned_{clean_stem}_state{state_index}.xlsx"
+        media_type = "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet"
+    elif fmt == "csv":
+        buf = io.BytesIO()
+        csv_str = df.to_csv(index=False)
+        buf.write(csv_str.encode("utf-8-sig"))
+        buf.seek(0)
+        filename = f"cleaned_{clean_stem}_state{state_index}.csv"
+        media_type = "text/csv; charset=utf-8"
+    else:
+        raise HTTPException(status_code=400, detail=f"Unsupported format '{format}'. Supported formats: 'xlsx', 'csv'.")
+
+    headers = {
+        "Content-Disposition": f'attachment; filename="{filename}"',
+        "Access-Control-Expose-Headers": "Content-Disposition"
+    }
+    return StreamingResponse(buf, media_type=media_type, headers=headers)
+
+from app.services.metadata_profile import generate_metadata_profile
+from app.services.formula_engine import interpret_kpi_request, execute_kpi_calculation, FormulaExecutionError
+from app.services.chart_engine import recommend_chart_configuration
+from app.services.slicer_engine import discover_candidate_slicers
+from app.services.dashboard_config import (
+    save_dashboard_configuration,
+    load_dashboard_configuration,
+    validate_dashboard_configuration
+)
+from app.services.identity_service import (
+    suggest_dashboard_titles,
+    suggest_kpi_display_names,
+    suggest_chart_titles,
+    save_uploaded_logo,
+    get_logo_file,
+    delete_logo_file
+)
+
+class KpiInterpretRequest(BaseModel):
+    query: str
+
+class KpiCalculateRequest(BaseModel):
+    formula_spec: Dict[str, Any]
+    approved: bool = False
+    preview: bool = False
+
+class ChartRecommendRequest(BaseModel):
+    selected_fields: List[str]
+
+class KpiTitleSuggestRequest(BaseModel):
+    kpi_query: str
+    definition_type: Optional[str] = None
+
+class ChartTitleSuggestRequest(BaseModel):
+    selected_fields: List[str]
+    recommended_type: Optional[str] = "bar"
+
+class DashboardConfigSaveRequest(BaseModel):
+    theme_id: str
+    dashboard_title: Optional[str] = None
+    logo: Optional[Dict[str, Any]] = None
+    kpi_slots: List[Dict[str, Any]] = Field(default_factory=list)
+    chart_slots: List[Dict[str, Any]] = Field(default_factory=list)
+    selected_slicers: List[Any] = Field(default_factory=list)
+    shared_filter_policy: Optional[Dict[str, Any]] = None
+
+class ProjectSaveRequest(BaseModel):
+    project_id: Optional[str] = None
+    name: str
+    dataset_id: str
+    stage: str
+    status: str = "draft"
+    config_substep: Optional[str] = "identity"
+    theme_id: Optional[str] = "midnight-executive"
+    row_count: int = 0
+    column_count: int = 0
+    original_filename: Optional[str] = ""
+    inspection_data: Optional[Dict[str, Any]] = None
+    dashboard_config: Optional[Dict[str, Any]] = None
+
+from app.services.project_service import (
+    save_project_state,
+    list_recent_projects,
+    get_project_state,
+    delete_project_state
+)
+
+@app.get("/api/datasets/{dataset_id}/metadata-profile")
+def get_metadata_profile_endpoint(dataset_id: str):
+    """Retrieve verified metadata profile separating facts, candidate interpretations, and limitations."""
+    working_file = settings.DATA_PATH / f"working_{dataset_id}.parquet"
+    if not working_file.exists():
+        raise HTTPException(status_code=404, detail="Dataset working file not found.")
+    df = pd.read_parquet(working_file)
+    profile = generate_metadata_profile(df, dataset_id=dataset_id)
+    return profile
+
+@app.post("/api/datasets/{dataset_id}/kpis/interpret")
+def interpret_kpi_endpoint(dataset_id: str, req: KpiInterpretRequest):
+    """Interpret natural language KPI request with spelling tolerance and grain checks."""
+    working_file = settings.DATA_PATH / f"working_{dataset_id}.parquet"
+    if not working_file.exists():
+        raise HTTPException(status_code=404, detail="Dataset working file not found.")
+    df = pd.read_parquet(working_file)
+    proposal = interpret_kpi_request(req.query, df)
+    return proposal
+
+@app.post("/api/datasets/{dataset_id}/kpis/calculate")
+def calculate_kpi_endpoint(dataset_id: str, req: KpiCalculateRequest):
+    """Execute approved formula specification deterministically, or return preview if preview=True."""
+    working_file = settings.DATA_PATH / f"working_{dataset_id}.parquet"
+    if not working_file.exists():
+        raise HTTPException(status_code=404, detail="Dataset working file not found.")
+    df = pd.read_parquet(working_file)
+    try:
+        result = execute_kpi_calculation(df, req.formula_spec, approved=req.approved, preview=req.preview)
+        return result
+    except FormulaExecutionError as e:
+        raise HTTPException(status_code=400, detail=str(e))
+    except Exception as e:
+        raise HTTPException(status_code=500, detail=f"Calculation failed: {e}")
+
+@app.post("/api/datasets/{dataset_id}/charts/recommend")
+def recommend_chart_endpoint(dataset_id: str, req: ChartRecommendRequest):
+    """Recommend best chart type based on selected fields with aggregated preview data."""
+    working_file = settings.DATA_PATH / f"working_{dataset_id}.parquet"
+    if not working_file.exists():
+        raise HTTPException(status_code=404, detail="Dataset working file not found.")
+    df = pd.read_parquet(working_file)
+    recommendation = recommend_chart_configuration(df, req.selected_fields)
+    return recommendation
+
+@app.get("/api/datasets/{dataset_id}/slicers/candidates")
+def get_slicers_endpoint(dataset_id: str):
+    """Retrieve candidate slicer fields with distinct values and control types."""
+    working_file = settings.DATA_PATH / f"working_{dataset_id}.parquet"
+    if not working_file.exists():
+        raise HTTPException(status_code=404, detail="Dataset working file not found.")
+    df = pd.read_parquet(working_file)
+    slicers = discover_candidate_slicers(df)
+    return {"dataset_id": dataset_id, "candidates": slicers}
+
+@app.get("/api/datasets/{dataset_id}/columns/{column_name}/values")
+def get_column_values_endpoint(dataset_id: str, column_name: str):
+    """Retrieve distinct unique values for a column to populate filter selectors."""
+    working_file = settings.DATA_PATH / f"working_{dataset_id}.parquet"
+    if not working_file.exists():
+        raise HTTPException(status_code=404, detail="Dataset working file not found.")
+    df = pd.read_parquet(working_file)
+    if column_name not in df.columns:
+        raise HTTPException(status_code=404, detail=f"Column '{column_name}' not found.")
+    unique_vals = [str(x) for x in df[column_name].dropna().unique().tolist()]
+    unique_vals = sorted(unique_vals)[:100]
+    return {
+        "dataset_id": dataset_id,
+        "column": column_name,
+        "unique_values": unique_vals,
+        "total_unique": len(unique_vals)
+    }
+
+
+@app.get("/api/datasets/{dataset_id}/config")
+def get_dashboard_config_endpoint(dataset_id: str):
+    """Load persisted dashboard configuration from SQLite with validation report."""
+    working_file = settings.DATA_PATH / f"working_{dataset_id}.parquet"
+    if not working_file.exists():
+        raise HTTPException(status_code=404, detail="Dataset working file not found.")
+    saved = load_dashboard_configuration(dataset_id)
+    if not saved:
+        return {"status": "none", "config": None}
+    df = pd.read_parquet(working_file)
+    val_report = validate_dashboard_configuration(df, saved)
+    return {"status": "loaded", "config": saved, "validation": val_report}
+
+@app.post("/api/datasets/{dataset_id}/config")
+def save_dashboard_config_endpoint(dataset_id: str, req: DashboardConfigSaveRequest):
+    """Persist and validate dashboard configuration in SQLite."""
+    working_file = settings.DATA_PATH / f"working_{dataset_id}.parquet"
+    if not working_file.exists():
+        raise HTTPException(status_code=404, detail="Dataset working file not found.")
+    df = pd.read_parquet(working_file)
+    storage = StorageEngine()
+    state_index, _ = storage.get_dataset_active_state(dataset_id)
+
+    config_dict = {
+        "dashboard_title": req.dashboard_title,
+        "logo": req.logo,
+        "kpi_slots": req.kpi_slots,
+        "chart_slots": req.chart_slots,
+        "selected_slicers": req.selected_slicers,
+        "shared_filter_policy": req.shared_filter_policy,
+        "theme_id": req.theme_id
+    }
+    val_report = validate_dashboard_configuration(df, config_dict)
+    save_res = save_dashboard_configuration(dataset_id, state_index, req.theme_id, config_dict)
+    return {"save_status": save_res, "validation": val_report}
+
+@app.get("/api/datasets/{dataset_id}/titles/suggestions")
+def get_dashboard_title_suggestions_endpoint(dataset_id: str):
+    """Suggest 2-3 relevant dashboard titles grounded in dataset metadata."""
+    working_file = settings.DATA_PATH / f"working_{dataset_id}.parquet"
+    if not working_file.exists():
+        raise HTTPException(status_code=404, detail="Dataset working file not found.")
+    df = pd.read_parquet(working_file)
+    storage = StorageEngine()
+    dataset_name = ""
+    with storage._get_connection() as conn:
+        cur = conn.execute("SELECT name FROM datasets WHERE id = ?", (dataset_id,))
+        row = cur.fetchone()
+        if row:
+            dataset_name = row["name"]
+    suggestions = suggest_dashboard_titles(df, dataset_name=dataset_name)
+    return {"dataset_id": dataset_id, "suggestions": suggestions}
+
+@app.post("/api/datasets/{dataset_id}/kpis/titles")
+def get_kpi_title_suggestions_endpoint(dataset_id: str, req: KpiTitleSuggestRequest):
+    """Suggest professional display names for a requested KPI."""
+    suggestions = suggest_kpi_display_names(req.kpi_query, req.definition_type or "")
+    return {"kpi_query": req.kpi_query, "suggestions": suggestions}
+
+@app.post("/api/datasets/{dataset_id}/charts/titles")
+def get_chart_title_suggestions_endpoint(dataset_id: str, req: ChartTitleSuggestRequest):
+    """Suggest relevant chart titles tailored to selected dimensions and measures."""
+    suggestions = suggest_chart_titles(req.selected_fields, req.recommended_type or "bar")
+    return {"selected_fields": req.selected_fields, "suggestions": suggestions}
+
+@app.post("/api/datasets/{dataset_id}/logo")
+async def upload_logo_endpoint(dataset_id: str, file: UploadFile = File(...)):
+    """Upload and validate company logo for dashboard."""
+    content = await file.read()
+    res = save_uploaded_logo(
+        dataset_id=dataset_id,
+        file_bytes=content,
+        filename=file.filename or "logo.png",
+        content_type=file.content_type or "image/png"
+    )
+    return res
+
+@app.get("/api/datasets/{dataset_id}/logo")
+def get_logo_endpoint(dataset_id: str):
+    """Serve company logo from local storage."""
+    logo_path = get_logo_file(dataset_id)
+    if not logo_path or not logo_path.exists():
+        raise HTTPException(status_code=404, detail="Logo not found.")
+    return FileResponse(path=logo_path)
+
+@app.delete("/api/datasets/{dataset_id}/logo")
+def delete_logo_endpoint(dataset_id: str):
+    """Remove company logo from local storage."""
+    deleted = delete_logo_file(dataset_id)
+    return {"status": "deleted" if deleted else "not_found", "dataset_id": dataset_id}
+
+# Final Milestone Runtime Models & Endpoints
+from app.services.dashboard_runtime import execute_dashboard_cross_filter
+from app.services.report_generator import generate_analysis_report
+from app.services.ai_editor import interpret_editor_prompt
+
+class DashboardCrossFilterRequest(BaseModel):
+    filters: List[Dict[str, Any]] = Field(default_factory=list)
+    kpi_slots: List[Dict[str, Any]] = Field(default_factory=list)
+    chart_slots: List[Dict[str, Any]] = Field(default_factory=list)
+
+class ReportGenerateRequest(BaseModel):
+    scope: str = "filtered"
+    filters: List[Dict[str, Any]] = Field(default_factory=list)
+    kpi_slots: List[Dict[str, Any]] = Field(default_factory=list)
+    chart_slots: List[Dict[str, Any]] = Field(default_factory=list)
+    dashboard_title: str = "Analytics Dashboard"
+    theme_name: str = "Midnight Executive"
+
+class EditorInterpretRequest(BaseModel):
+    prompt: str = ""
+    current_config: Dict[str, Any]
+    image_data: Optional[str] = None
+
+@app.post("/api/datasets/{dataset_id}/dashboard/filter")
+def cross_filter_dashboard_endpoint(dataset_id: str, req: DashboardCrossFilterRequest):
+    """Execute authoritative cross-filtering and metric reconciliation across all visuals."""
+    working_file = settings.DATA_PATH / f"working_{dataset_id}.parquet"
+    if not working_file.exists():
+        raise HTTPException(status_code=404, detail="Dataset working file not found.")
+    df = pd.read_parquet(working_file)
+    result = execute_dashboard_cross_filter(
+        df=df,
+        active_filters=req.filters,
+        kpi_slots=req.kpi_slots,
+        chart_slots=req.chart_slots
+    )
+    return result
+
+@app.post("/api/datasets/{dataset_id}/report/generate")
+def generate_report_endpoint(dataset_id: str, req: ReportGenerateRequest):
+    """Generate deterministic, evidence-based executive analysis story and presentation report."""
+    working_file = settings.DATA_PATH / f"working_{dataset_id}.parquet"
+    if not working_file.exists():
+        raise HTTPException(status_code=404, detail="Dataset working file not found.")
+    df = pd.read_parquet(working_file)
+    
+    total_unfiltered_rows = len(df)
+    kpi_slots_to_use = req.kpi_slots
+    chart_slots_to_use = req.chart_slots
+    filter_summaries = []
+
+    # If filtered scope, dynamically recalculate KPIs and charts on the active filter intersection
+    if req.scope == "filtered" and req.filters:
+        from app.services.dashboard_runtime import apply_dashboard_filters, execute_dashboard_cross_filter
+        runtime_res = execute_dashboard_cross_filter(df, req.filters, req.kpi_slots, req.chart_slots)
+        kpi_slots_to_use = runtime_res.get("kpi_slots", req.kpi_slots)
+        chart_slots_to_use = runtime_res.get("chart_slots", req.chart_slots)
+        filter_summaries = runtime_res.get("filter_summaries", [])
+        df, _ = apply_dashboard_filters(df, req.filters)
+
+    report = generate_analysis_report(
+        df=df,
+        dashboard_title=req.dashboard_title,
+        scope=req.scope,
+        active_filters=req.filters,
+        kpi_slots=kpi_slots_to_use,
+        chart_slots=chart_slots_to_use,
+        theme_name=req.theme_name,
+        total_unfiltered_rows=total_unfiltered_rows,
+        filter_summaries=filter_summaries
+    )
+    return report
+
+@app.post("/api/datasets/{dataset_id}/editor/interpret")
+def interpret_editor_prompt_endpoint(dataset_id: str, req: EditorInterpretRequest):
+    """Parse natural language presentation request and generate proposed layout changes with diff."""
+    result = interpret_editor_prompt(
+        prompt=req.prompt,
+        current_config=req.current_config,
+        image_data=req.image_data
+    )
+    return result
+
+@app.post("/api/projects/save")
+def save_project_endpoint(req: ProjectSaveRequest):
+    """Save or update a project draft or completed dashboard."""
+    project_id = req.project_id or req.dataset_id
+    res = save_project_state(
+        project_id=project_id,
+        name=req.name,
+        dataset_id=req.dataset_id,
+        stage=req.stage,
+        status=req.status,
+        config_substep=req.config_substep,
+        theme_id=req.theme_id,
+        row_count=req.row_count,
+        column_count=req.column_count,
+        original_filename=req.original_filename,
+        project_data={
+            "inspection_data": req.inspection_data,
+            "dashboard_config": req.dashboard_config
+        }
+    )
+    return res
+
+@app.get("/api/projects/recent")
+def list_recent_projects_endpoint(limit: int = 20):
+    """Retrieve recent projects (drafts and completed) ordered by most recently updated."""
+    projects = list_recent_projects(limit=limit)
+    return {"projects": projects, "total": len(projects)}
+
+@app.get("/api/projects/{project_id}")
+def get_project_endpoint(project_id: str):
+    """Retrieve full project state for resuming work."""
+    project = get_project_state(project_id)
+    if not project:
+        raise HTTPException(status_code=404, detail="Project not found.")
+    return project
+
+@app.delete("/api/projects/{project_id}")
+def delete_project_endpoint(project_id: str):
+    """Delete a project draft."""
+    deleted = delete_project_state(project_id)
+    if not deleted:
+        raise HTTPException(status_code=404, detail="Project not found.")
+    return {"status": "success", "deleted_project_id": project_id}
+
+# Interactive 3D Chart Explorer, Chart Story & Universal Hidden Insights Engine
+from app.services.chart_explorer_service import explore_chart_comprehensive
+
+class ChartExploreRequest(BaseModel):
+    chart: Dict[str, Any]
+    active_filters: List[Dict[str, Any]] = Field(default_factory=list)
+    theme_colors: Optional[List[str]] = None
+
+@app.post("/api/datasets/{dataset_id}/charts/explore")
+def explore_chart_endpoint(dataset_id: str, req: ChartExploreRequest):
+    """Execute 3D spatial mapping, chart story generation, and universal hidden insights discovery."""
+    working_file = settings.DATA_PATH / f"working_{dataset_id}.parquet"
+    if not working_file.exists():
+        raise HTTPException(status_code=404, detail="Dataset working file not found.")
+    df = pd.read_parquet(working_file)
+    try:
+        result = explore_chart_comprehensive(
+            df=df,
+            chart=req.chart,
+            active_filters=req.active_filters,
+            theme_colors=req.theme_colors
+        )
+        return result
+    except Exception as e:
+        import logging
+        logging.getLogger(__name__).exception("Chart exploration failed: %s", e)
+        raise HTTPException(status_code=500, detail=f"Chart exploration failed: {e}")
+
+
+
+
+
+

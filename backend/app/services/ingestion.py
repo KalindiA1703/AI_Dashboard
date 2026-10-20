@@ -16,6 +16,7 @@ from app.services.decimal_check import validate_numeric_token, ExcessDecimalPrec
 from app.services.normalization import disambiguate_headers
 from app.services.fingerprint import compute_logical_fingerprint
 from app.services.storage import StorageEngine, compute_file_sha256, flush_file
+from app.services.serialization import sanitize_dataframe_records, sanitize_for_json, sanitize_dataframe_for_storage
 
 class IngestionLimitExceededError(Exception):
     """Raised when uploaded file exceeds streaming size limit."""
@@ -137,7 +138,8 @@ class IngestionService:
         # Step 5: Save working dataset as Parquet (Initial State 0)
         dataset_id = str(uuid.uuid4())
         working_file = settings.DATA_PATH / f"working_{dataset_id}.parquet"
-        df.to_parquet(working_file, index=False, engine="pyarrow")
+        storage_df = sanitize_dataframe_for_storage(df)
+        storage_df.to_parquet(working_file, index=False, engine="pyarrow")
         flush_file(working_file)
         working_hash = compute_file_sha256(working_file)
 
@@ -152,26 +154,62 @@ class IngestionService:
                 (dataset_id, dataset_name, file_path.name, original_hash, logical_fingerprint)
             )
 
-        # Step 6: Compute inspection metrics (FR-003, FR-004)
+        # Create Initial State 0 Checkpoint (DL-012)
+        self.storage.create_checkpoint(dataset_id, state_index=0, epoch_index=1, source_path=working_file)
+
+        # Step 6: Compute inspection metrics and quality warnings (FR-003, FR-004)
         row_count = len(df)
         column_metrics = []
+        quality_warnings: List[Dict[str, Any]] = []
+
+        # Check for header disambiguation warnings
+        for h in header_metadata:
+            if h["was_renamed"]:
+                quality_warnings.append({
+                    "level": "warning",
+                    "category": "duplicate_header",
+                    "message": f"Column '{h['original_name']}' collided with another column and was disambiguated to '{h['canonical_name']}'.",
+                    "suggested_action": "Review column name in schema."
+                })
+
         for col in canonical_headers:
             null_count = int(df[col].isna().sum())
             dtype_str = str(df[col].dtype)
+            null_pct = round((null_count / row_count * 100), 2) if row_count > 0 else 0.0
             column_metrics.append({
                 "name": col,
                 "type": dtype_str,
                 "null_count": null_count,
-                "null_percentage": round((null_count / row_count * 100), 2) if row_count > 0 else 0.0,
+                "null_percentage": null_pct,
             })
 
-        duplicate_rows_count = int(df.duplicated().sum())
-        sample_rows = [
-            {k: (None if pd.isna(v) else v) for k, v in row.items()}
-            for row in df.head(10).to_dict(orient="records")
-        ]
+            if null_count == row_count and row_count > 0:
+                quality_warnings.append({
+                    "level": "warning",
+                    "category": "empty_column",
+                    "message": f"Column '{col}' is completely empty (100% missing values).",
+                    "suggested_action": "Consider dropping or confirming expected empty field."
+                })
+            elif null_pct > 30.0:
+                quality_warnings.append({
+                    "level": "warning",
+                    "category": "high_nulls",
+                    "message": f"Column '{col}' has {null_pct}% missing values ({null_count}/{row_count} rows).",
+                    "suggested_action": "Verify missing value imputation or filtering."
+                })
 
-        return {
+        duplicate_rows_count = int(df.duplicated().sum())
+        if duplicate_rows_count > 0:
+            quality_warnings.append({
+                "level": "warning",
+                "category": "duplicate_rows",
+                "message": f"Detected {duplicate_rows_count} duplicate rows in dataset.",
+                "suggested_action": "Review duplicate rows before analysis."
+            })
+
+        sample_rows = sanitize_dataframe_records(df, limit=10)
+
+        return sanitize_for_json({
             "dataset_id": dataset_id,
             "dataset_name": dataset_name,
             "original_filename": file_path.name,
@@ -183,5 +221,141 @@ class IngestionService:
             "columns": column_metrics,
             "duplicate_rows_count": duplicate_rows_count,
             "header_metadata": header_metadata,
+            "quality_warnings": quality_warnings,
             "sample_rows": sample_rows
-        }
+        })
+
+    def parse_and_inspect_excel(
+        self,
+        file_path: Path,
+        dataset_name: str
+    ) -> Dict[str, Any]:
+        """Parse Excel (.xlsx) file, validate dimensions, and build initial Parquet working file."""
+        try:
+            df_raw = pd.read_excel(file_path, engine="openpyxl")
+        except Exception as e:
+            raise DataFormatError(f"Failed to parse Excel workbook: {e}")
+
+        if df_raw.empty or len(df_raw.columns) == 0:
+            raise DataFormatError("Uploaded Excel sheet is completely empty.")
+
+        if len(df_raw) > settings.MAX_ROWS:
+            raise IngestionLimitExceededError(
+                f"Dataset row count ({len(df_raw)}) exceeds limit of {settings.MAX_ROWS} rows."
+            )
+
+        if len(df_raw.columns) > settings.MAX_COLUMNS:
+            raise IngestionLimitExceededError(
+                f"Column count ({len(df_raw.columns)}) exceeds maximum allowed ({settings.MAX_COLUMNS})."
+            )
+
+        raw_headers = [str(c) for c in df_raw.columns]
+        canonical_headers, header_metadata = disambiguate_headers(raw_headers)
+        df_raw.columns = canonical_headers
+
+        # Logical fingerprint
+        matrix = df_raw.values.tolist()
+        logical_fingerprint = compute_logical_fingerprint(canonical_headers, matrix)
+
+        # Working file
+        dataset_id = str(uuid.uuid4())
+        working_file = settings.DATA_PATH / f"working_{dataset_id}.parquet"
+        storage_df = sanitize_dataframe_for_storage(df_raw)
+        storage_df.to_parquet(working_file, index=False, engine="pyarrow")
+        flush_file(working_file)
+        working_hash = compute_file_sha256(working_file)
+
+        # SQLite registration
+        original_hash = compute_file_sha256(file_path)
+        with self.storage._get_connection() as conn:
+            conn.execute(
+                """
+                INSERT INTO datasets (id, name, original_filename, original_hash, logical_fingerprint, status, created_at)
+                VALUES (?, ?, ?, ?, ?, 'IDLE', datetime('now'))
+                """,
+                (dataset_id, dataset_name, file_path.name, original_hash, logical_fingerprint)
+            )
+
+        # Create Initial State 0 Checkpoint (DL-012)
+        self.storage.create_checkpoint(dataset_id, state_index=0, epoch_index=1, source_path=working_file)
+
+        # Metrics and warnings
+        row_count = len(df_raw)
+        column_metrics = []
+        quality_warnings: List[Dict[str, Any]] = []
+
+        for h in header_metadata:
+            if h["was_renamed"]:
+                quality_warnings.append({
+                    "level": "warning",
+                    "category": "duplicate_header",
+                    "message": f"Column '{h['original_name']}' collided and was disambiguated to '{h['canonical_name']}'.",
+                    "suggested_action": "Review column name in schema."
+                })
+
+        for col in canonical_headers:
+            null_count = int(df_raw[col].isna().sum())
+            dtype_str = str(df_raw[col].dtype)
+            null_pct = round((null_count / row_count * 100), 2) if row_count > 0 else 0.0
+            column_metrics.append({
+                "name": col,
+                "type": dtype_str,
+                "null_count": null_count,
+                "null_percentage": null_pct,
+            })
+            if null_count == row_count and row_count > 0:
+                quality_warnings.append({
+                    "level": "warning",
+                    "category": "empty_column",
+                    "message": f"Column '{col}' is completely empty (100% missing values).",
+                    "suggested_action": "Consider dropping or confirming expected empty field."
+                })
+            elif null_pct > 30.0:
+                quality_warnings.append({
+                    "level": "warning",
+                    "category": "high_nulls",
+                    "message": f"Column '{col}' has {null_pct}% missing values ({null_count}/{row_count} rows).",
+                    "suggested_action": "Verify missing value imputation or filtering."
+                })
+
+        duplicate_rows_count = int(df_raw.duplicated().sum())
+        if duplicate_rows_count > 0:
+            quality_warnings.append({
+                "level": "warning",
+                "category": "duplicate_rows",
+                "message": f"Detected {duplicate_rows_count} duplicate rows in Excel sheet.",
+                "suggested_action": "Review duplicate rows before analysis."
+            })
+
+        sample_rows = sanitize_dataframe_records(df_raw, limit=10)
+
+        return sanitize_for_json({
+            "dataset_id": dataset_id,
+            "dataset_name": dataset_name,
+            "original_filename": file_path.name,
+            "original_hash": original_hash,
+            "working_hash": working_hash,
+            "logical_fingerprint": logical_fingerprint,
+            "row_count": row_count,
+            "column_count": len(canonical_headers),
+            "columns": column_metrics,
+            "duplicate_rows_count": duplicate_rows_count,
+            "header_metadata": header_metadata,
+            "quality_warnings": quality_warnings,
+            "sample_rows": sample_rows
+        })
+
+    def parse_and_inspect_dataset(
+        self,
+        file_path: Path,
+        dataset_name: str
+    ) -> Dict[str, Any]:
+        """Dispatch parsing based on file extension."""
+        ext = file_path.suffix.lower()
+        if ext == ".xlsx":
+            return self.parse_and_inspect_excel(file_path, dataset_name)
+        elif ext == ".csv":
+            return self.parse_and_inspect_csv(file_path, dataset_name)
+        else:
+            raise DataFormatError(f"Unsupported file extension: {ext}")
+

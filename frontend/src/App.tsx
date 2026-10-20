@@ -1,0 +1,332 @@
+import { useState } from "react";
+import { Header } from "./components/Header";
+import { UploadZone } from "./components/UploadZone";
+import { InspectionView } from "./components/InspectionView";
+import { ThemeSelectionView, AVAILABLE_THEMES } from "./components/ThemeSelectionView";
+import { DashboardConfigView } from "./components/DashboardConfigView";
+import type { ConfigStep } from "./components/DashboardConfigView";
+import { DashboardView } from "./components/DashboardView";
+import { RecentProjectsView } from "./components/RecentProjectsView";
+import type { InspectionResponse, DashboardTheme, DashboardConfigState, SavedProject } from "./types";
+import { API_BASE_URL } from "./config/api";
+
+export function App() {
+  const [inspectionData, setInspectionData] = useState<InspectionResponse | null>(null);
+  const [appStage, setAppStage] = useState<
+    "upload" | "inspection" | "theme_selection" | "dashboard_config" | "dashboard_runtime"
+  >("upload");
+  const [configSubstep, setConfigSubstep] = useState<ConfigStep>("identity");
+  const [selectedTheme, setSelectedTheme] = useState<DashboardTheme | null>(null);
+  const [dashboardConfig, setDashboardConfig] = useState<DashboardConfigState | null>(null);
+  const [savingDraft, setSavingDraft] = useState<boolean>(false);
+  const [lastSavedTime, setLastSavedTime] = useState<string | null>(null);
+  const [refreshProjectsTrigger, setRefreshProjectsTrigger] = useState<number>(0);
+  const [toastMessage, setToastMessage] = useState<string | null>(null);
+
+  const defaultTheme: DashboardTheme = AVAILABLE_THEMES[0] || {
+    id: "midnight-executive",
+    name: "Midnight Executive",
+    tagline: "Corporate depth with high-contrast emerald & indigo clarity.",
+    description: "Designed for C-suite reporting with deep slate tones and neon accents.",
+    bestFor: "Enterprise & Boardroom Reports",
+    palette: {
+      bg: "#0B0F19",
+      cardBg: "#111827",
+      border: "#1F2937",
+      primary: "#6366F1",
+      secondary: "#10B981",
+      accent: "#38BDF8",
+      textPrimary: "#F9FAFB",
+      textSecondary: "#9CA3AF",
+      chartColors: ["#6366F1", "#10B981", "#38BDF8", "#F59E0B", "#EC4899", "#8B5CF6"],
+    },
+  };
+
+  const showToast = (msg: string) => {
+    setToastMessage(msg);
+    setTimeout(() => setToastMessage(null), 4500);
+  };
+
+  // --------------------------------------------------------------------------
+  // CORE DRAFT PERSISTENCE
+  // --------------------------------------------------------------------------
+  const handleSaveDraft = async (explicit = true, overrideStage?: string, overrideStatus?: string) => {
+    if (!inspectionData) return;
+    setSavingDraft(true);
+    try {
+      const stageToSave = overrideStage || appStage;
+      const statusToSave = overrideStatus || (stageToSave === "dashboard_runtime" ? "completed" : "draft");
+      const themeId = selectedTheme?.id || defaultTheme.id;
+
+      const payload = {
+        project_id: inspectionData.dataset_id,
+        name: dashboardConfig?.dashboard_title || inspectionData.dataset_name || inspectionData.original_filename || "Executive Project",
+        dataset_id: inspectionData.dataset_id,
+        stage: stageToSave,
+        status: statusToSave,
+        config_substep: configSubstep,
+        theme_id: themeId,
+        row_count: inspectionData.row_count || 0,
+        column_count: inspectionData.column_count || 0,
+        original_filename: inspectionData.original_filename,
+        inspection_data: inspectionData,
+        dashboard_config: dashboardConfig,
+      };
+
+      const resp = await fetch(`${API_BASE_URL}/api/projects/save`, {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify(payload),
+      });
+
+      if (resp.ok) {
+        const timeNow = new Date().toLocaleTimeString([], { hour: "2-digit", minute: "2-digit" });
+        setLastSavedTime(timeNow);
+        setRefreshProjectsTrigger((prev) => prev + 1);
+        if (explicit) {
+          showToast("💾 Project draft saved! You can resume from Recent Projects anytime.");
+        }
+      }
+    } catch {
+      // Non-blocking
+    } finally {
+      setSavingDraft(false);
+    }
+  };
+
+  // --------------------------------------------------------------------------
+  // RESUME SAVED PROJECT / DRAFT
+  // --------------------------------------------------------------------------
+  const handleResumeProject = async (project: SavedProject) => {
+    try {
+      // Fetch full project state to ensure complete data
+      const resp = await fetch(`${API_BASE_URL}/api/projects/${project.project_id}`);
+      let fullProject = project;
+      if (resp.ok) {
+        fullProject = await resp.json();
+      }
+
+      if (fullProject.inspection_data) {
+        setInspectionData(fullProject.inspection_data);
+      }
+
+      // Restore Theme
+      const matchedTheme = AVAILABLE_THEMES.find((t) => t.id === fullProject.theme_id) || defaultTheme;
+      setSelectedTheme(matchedTheme);
+
+      // Restore Dashboard Config if present
+      if (fullProject.dashboard_config) {
+        setDashboardConfig(fullProject.dashboard_config);
+      }
+
+      // Restore Substep if in config
+      if (fullProject.config_substep) {
+        setConfigSubstep(fullProject.config_substep as ConfigStep);
+      }
+
+      // Format updated time
+      const date = new Date(fullProject.updated_at);
+      setLastSavedTime(date.toLocaleTimeString([], { hour: "2-digit", minute: "2-digit" }));
+
+      // Switch to exact saved stage
+      const targetStage = (fullProject.stage || "inspection") as any;
+      setAppStage(targetStage);
+
+      showToast(`✓ Resumed "${fullProject.name}" from saved draft.`);
+    } catch (err: any) {
+      alert(`Could not resume project: ${err.message}`);
+    }
+  };
+
+  // --------------------------------------------------------------------------
+  // STAGE TRANSITIONS WITH AUTO-DRAFT-SAVE
+  // --------------------------------------------------------------------------
+  const handleUploadSuccess = (data: InspectionResponse) => {
+    setInspectionData(data);
+    setAppStage("inspection");
+    // Register initial draft
+    setTimeout(() => {
+      fetch(`${API_BASE_URL}/api/projects/save`, {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({
+          project_id: data.dataset_id,
+          name: data.dataset_name || data.original_filename || "Executive Project",
+          dataset_id: data.dataset_id,
+          stage: "inspection",
+          status: "draft",
+          config_substep: "identity",
+          theme_id: defaultTheme.id,
+          row_count: data.row_count || 0,
+          column_count: data.column_count || 0,
+          original_filename: data.original_filename,
+          inspection_data: data,
+        }),
+      }).catch(() => {});
+      setRefreshProjectsTrigger((p) => p + 1);
+    }, 500);
+  };
+
+  const handleReset = () => {
+    setInspectionData(null);
+    setAppStage("upload");
+    setSelectedTheme(null);
+    setDashboardConfig(null);
+    setLastSavedTime(null);
+    setRefreshProjectsTrigger((p) => p + 1);
+  };
+
+  const handleNavigateHome = async () => {
+    if (inspectionData) {
+      await handleSaveDraft(false);
+    }
+    setAppStage("upload");
+    setRefreshProjectsTrigger((p) => p + 1);
+  };
+
+  const handleConfirmReadiness = () => {
+    setAppStage("theme_selection");
+    handleSaveDraft(false, "theme_selection");
+  };
+
+  const handleBackToInspection = () => {
+    setAppStage("inspection");
+    handleSaveDraft(false, "inspection");
+  };
+
+  const handleProceedNext = (theme: DashboardTheme) => {
+    setSelectedTheme(theme);
+    setAppStage("dashboard_config");
+    handleSaveDraft(false, "dashboard_config");
+  };
+
+  return (
+    <>
+      <Header
+        onNavigateHome={handleNavigateHome}
+        activeProjectName={inspectionData?.dataset_name || inspectionData?.original_filename}
+        onSaveDraft={inspectionData ? () => handleSaveDraft(true) : undefined}
+        savingDraft={savingDraft}
+        lastSavedTime={lastSavedTime}
+      />
+
+      {/* Floating Toast Notification */}
+      {toastMessage && (
+        <div
+          style={{
+            position: "fixed",
+            bottom: "24px",
+            right: "24px",
+            zIndex: 9999,
+            background: "rgba(17, 24, 39, 0.95)",
+            backdropFilter: "blur(12px)",
+            border: "1px solid var(--accent-indigo)",
+            boxShadow: "0 12px 32px rgba(0,0,0,0.45)",
+            color: "var(--text-primary)",
+            padding: "0.75rem 1.25rem",
+            borderRadius: "var(--radius-md)",
+            fontSize: "0.85rem",
+            fontWeight: 500,
+            display: "flex",
+            alignItems: "center",
+            gap: "0.75rem",
+            animation: "fadeIn 0.2s ease-out",
+          }}
+        >
+          <span>{toastMessage}</span>
+          <button
+            onClick={() => setToastMessage(null)}
+            style={{
+              background: "transparent",
+              border: "none",
+              color: "var(--text-muted)",
+              cursor: "pointer",
+              fontSize: "0.9rem",
+            }}
+          >
+            ✕
+          </button>
+        </div>
+      )}
+
+      <main className="app-container">
+        {!inspectionData || appStage === "upload" ? (
+          <div style={{ maxWidth: "1400px", width: "100%", margin: "0.75rem auto" }}>
+            <div style={{ marginBottom: "1.25rem", textAlign: "center" }}>
+              <h2 style={{ fontSize: "1.85rem", fontWeight: 800, letterSpacing: "-0.025em", marginBottom: "0.4rem", color: "var(--text-primary)" }}>
+                Local Data Ingestion & Analytics Platform
+              </h2>
+              <p style={{ color: "var(--text-secondary)", fontSize: "0.95rem", lineHeight: "1.5", maxWidth: "750px", margin: "0 auto" }}>
+                Upload your raw Excel or CSV datasets, or resume an existing project draft from your recent history below.
+              </p>
+            </div>
+
+            <UploadZone onUploadSuccess={handleUploadSuccess} />
+
+            {/* Recent Projects & Drafts Section */}
+            <RecentProjectsView
+              onResumeProject={handleResumeProject}
+              onRefreshTrigger={refreshProjectsTrigger}
+            />
+          </div>
+        ) : appStage === "inspection" ? (
+          <InspectionView
+            inspection={inspectionData}
+            onReset={handleReset}
+            onUpdateInspection={(updated) => {
+              setInspectionData(updated);
+              handleSaveDraft(false);
+            }}
+            onConfirmReadiness={handleConfirmReadiness}
+            onSaveDraftAndExit={handleNavigateHome}
+          />
+        ) : appStage === "theme_selection" ? (
+          <ThemeSelectionView
+            inspection={inspectionData}
+            onBack={handleBackToInspection}
+            onReset={handleReset}
+            onProceedNext={handleProceedNext}
+            initialThemeId={selectedTheme?.id || "midnight-executive"}
+            onSaveDraftAndExit={handleNavigateHome}
+          />
+        ) : appStage === "dashboard_config" ? (
+          <DashboardConfigView
+            inspection={inspectionData}
+            theme={selectedTheme || defaultTheme}
+            initialStep={configSubstep}
+            onStepChange={(step) => {
+              setConfigSubstep(step);
+              handleSaveDraft(false, "dashboard_config");
+            }}
+            onBackToTheme={() => {
+              setAppStage("theme_selection");
+              handleSaveDraft(false, "theme_selection");
+            }}
+            onReset={handleReset}
+            onSaveDraftAndExit={handleNavigateHome}
+            onLaunchDashboard={(config) => {
+              setDashboardConfig(config);
+              setAppStage("dashboard_runtime");
+              handleSaveDraft(false, "dashboard_runtime", "completed");
+            }}
+          />
+        ) : (
+          dashboardConfig && (
+            <DashboardView
+              inspection={inspectionData}
+              theme={selectedTheme || defaultTheme}
+              initialConfig={dashboardConfig}
+              onBackToConfig={() => {
+                setAppStage("dashboard_config");
+                handleSaveDraft(false, "dashboard_config");
+              }}
+              onReset={handleReset}
+            />
+          )
+        )}
+      </main>
+    </>
+  );
+}
+
+export default App;

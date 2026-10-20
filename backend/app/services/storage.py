@@ -11,6 +11,7 @@ import hashlib
 import os
 import shutil
 import sqlite3
+import uuid
 from datetime import datetime, timezone
 from pathlib import Path
 from typing import Dict, List, Optional, Tuple, Any
@@ -93,6 +94,18 @@ class StorageEngine:
             );
             """)
 
+            # Add optional audit columns if upgrading existing table
+            for col_name, col_type in [
+                ("action", "TEXT"),
+                ("parameters", "TEXT"),
+                ("affected_rows", "INTEGER"),
+                ("summary", "TEXT")
+            ]:
+                try:
+                    conn.execute(f"ALTER TABLE operations ADD COLUMN {col_name} {col_type};")
+                except sqlite3.OperationalError:
+                    pass
+
     def check_physical_headroom(self, working_file_size: int) -> bool:
         """Verify physical filesystem free space exceeds required safety buffer.
         
@@ -118,16 +131,18 @@ class StorageEngine:
         dataset_id: str,
         state_from: int,
         state_to: int,
-        before_hash: str
+        before_hash: str,
+        action: Optional[str] = None,
+        parameters: Optional[str] = None
     ) -> None:
         """Stage 1: Record operation intent before applying in-memory transformation."""
         with self._get_connection() as conn:
             conn.execute(
                 """
-                INSERT INTO operations (op_id, dataset_id, state_from, state_to, status, before_hash, expected_after_hash, created_at)
-                VALUES (?, ?, ?, ?, 'INITIAL', ?, NULL, ?)
+                INSERT INTO operations (op_id, dataset_id, state_from, state_to, status, before_hash, expected_after_hash, action, parameters, created_at)
+                VALUES (?, ?, ?, ?, 'INITIAL', ?, NULL, ?, ?, ?)
                 """,
-                (op_id, dataset_id, state_from, state_to, before_hash, datetime.now(timezone.utc).isoformat())
+                (op_id, dataset_id, state_from, state_to, before_hash, action, parameters, datetime.now(timezone.utc).isoformat())
             )
 
     def stage_operation_stage_2(self, op_id: str, expected_after_hash: str) -> None:
@@ -138,27 +153,137 @@ class StorageEngine:
                 (expected_after_hash, op_id)
             )
 
-    def finalize_operation(
+    def get_dataset_active_state(self, dataset_id: str) -> Tuple[int, int]:
+        """Return the current (state_index, epoch_index) for the active branch."""
+        with self._get_connection() as conn:
+            cur = conn.execute(
+                """
+                SELECT state_index, epoch_index FROM checkpoints 
+                WHERE dataset_id = ? AND is_active_branch = 1 
+                ORDER BY state_index DESC LIMIT 1
+                """,
+                (dataset_id,)
+            )
+            row = cur.fetchone()
+            if row:
+                return row["state_index"], row["epoch_index"]
+            return 0, 1
+
+    def create_checkpoint(
         self,
-        op_id: str,
         dataset_id: str,
         state_index: int,
         epoch_index: int,
-        checkpoint_filename: str,
-        checkpoint_hash: str,
-        checkpoint_size: int
-    ) -> None:
-        """Finalize operation: mark APPLIED and record official checkpoint."""
+        source_path: Path
+    ) -> Tuple[str, str, int]:
+        """Create a durable checkpoint snapshot following DL-012 naming conventions."""
+        filename = f"cp_s{state_index:02d}_e{epoch_index:02d}_{state_index:03d}.parquet"
+        target_path = settings.CHECKPOINTS_PATH / filename
+
+        source_size = source_path.stat().st_size
+        if not self.check_physical_headroom(source_size):
+            raise RuntimeError("Insufficient physical disk headroom for checkpoint creation.")
+        if not self.check_logical_quota(dataset_id, source_size):
+            raise RuntimeError(f"Checkpoint quota of {settings.CHECKPOINT_QUOTA_BYTES // (1024*1024)} MiB exceeded.")
+
+        shutil.copy2(str(source_path), str(target_path))
+        flush_file(target_path)
+        file_hash = compute_file_sha256(target_path)
+        size_bytes = target_path.stat().st_size
+
         now = datetime.now(timezone.utc).isoformat()
         with self._get_connection() as conn:
-            conn.execute("UPDATE operations SET status = 'APPLIED' WHERE op_id = ?", (op_id,))
             conn.execute(
                 """
                 INSERT INTO checkpoints (id, dataset_id, state_index, epoch_index, filename, file_hash, size_bytes, is_active_branch, created_at)
                 VALUES (?, ?, ?, ?, ?, ?, ?, 1, ?)
                 """,
-                (f"cp_{op_id}", dataset_id, state_index, epoch_index, checkpoint_filename, checkpoint_hash, checkpoint_size, now)
+                (f"cp_{dataset_id}_{state_index}_{epoch_index}", dataset_id, state_index, epoch_index, filename, file_hash, size_bytes, now)
             )
+
+        return filename, file_hash, size_bytes
+
+    def undo_last_operation(self, dataset_id: str, working_path: Path) -> Dict[str, Any]:
+        """Revert working dataset to the previous verified checkpoint in the active branch."""
+        with self._get_connection() as conn:
+            cur = conn.execute(
+                """
+                SELECT * FROM checkpoints 
+                WHERE dataset_id = ? AND is_active_branch = 1 
+                ORDER BY state_index DESC LIMIT 2
+                """,
+                (dataset_id,)
+            )
+            active_cps = cur.fetchall()
+
+            if len(active_cps) < 2:
+                raise ValueError("Cannot undo: Dataset is already at initial state (State 0).")
+
+            current_cp = active_cps[0]
+            target_cp = active_cps[1]
+
+            target_file = settings.CHECKPOINTS_PATH / target_cp["filename"]
+            if not target_file.exists():
+                conn.execute("UPDATE datasets SET status = 'RECOVERY_REQUIRED' WHERE id = ?", (dataset_id,))
+                raise RuntimeError(f"Target checkpoint '{target_cp['filename']}' missing on disk. Dataset marked RECOVERY_REQUIRED.")
+
+            target_hash = compute_file_sha256(target_file)
+            if target_hash != target_cp["file_hash"]:
+                conn.execute("UPDATE datasets SET status = 'RECOVERY_REQUIRED' WHERE id = ?", (dataset_id,))
+                raise RuntimeError("Target checkpoint hash verification failed. Dataset marked RECOVERY_REQUIRED.")
+
+            # Stage revert via .tmp
+            tmp_working = working_path.with_suffix(".tmp")
+            shutil.copy2(str(target_file), str(tmp_working))
+            flush_file(tmp_working)
+
+            # Atomic replace
+            os.replace(str(tmp_working), str(working_path))
+            flush_file(working_path)
+
+            # Mark current checkpoint as inactive branch and record undo operation
+            conn.execute("UPDATE checkpoints SET is_active_branch = 0 WHERE id = ?", (current_cp["id"],))
+            now = datetime.now(timezone.utc).isoformat()
+            conn.execute(
+                """
+                INSERT INTO operations (op_id, dataset_id, state_from, state_to, status, before_hash, expected_after_hash, action, parameters, affected_rows, summary, created_at)
+                VALUES (?, ?, ?, ?, 'APPLIED', ?, ?, 'undo', NULL, 0, ?, ?)
+                """,
+                (
+                    f"undo_{uuid.uuid4().hex[:8]}",
+                    dataset_id,
+                    current_cp["state_index"],
+                    target_cp["state_index"],
+                    current_cp["file_hash"],
+                    target_hash,
+                    f"Undo reverted dataset from State {current_cp['state_index']} to State {target_cp['state_index']}",
+                    now
+                )
+            )
+
+        return {
+            "reverted_from_state": current_cp["state_index"],
+            "restored_state": target_cp["state_index"],
+            "restored_checkpoint": target_cp["filename"],
+            "working_hash": target_hash
+        }
+
+    def get_operation_history(self, dataset_id: str) -> List[Dict[str, Any]]:
+        """Retrieve full transformation audit history for a dataset."""
+        with self._get_connection() as conn:
+            cur = conn.execute(
+                """
+                SELECT op_id, dataset_id, state_from, state_to, status, before_hash, expected_after_hash,
+                       action, parameters, affected_rows, summary, created_at
+                FROM operations
+                WHERE dataset_id = ?
+                ORDER BY rowid ASC
+                """,
+                (dataset_id,)
+            )
+            rows = cur.fetchall()
+            return [dict(row) for row in rows]
+
 
     def reconcile_startup(self, dataset_id: str, working_path: Path) -> Dict[str, Any]:
         """Startup reconciliation state machine (DL-017, DL-018).
