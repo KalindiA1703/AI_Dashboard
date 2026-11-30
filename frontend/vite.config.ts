@@ -4,7 +4,7 @@ import { defineConfig, loadEnv } from 'vite'
 // https://vite.dev/config/
 export default defineConfig(({ mode }) => {
   const env = loadEnv(mode, process.cwd(), '')
-  const port = parseInt(env.VITE_PORT || '5174', 10)
+  const port = parseInt(env.VITE_PORT || '5175', 10)
 
   return {
     plugins: [react()],

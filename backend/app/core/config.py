@@ -14,11 +14,11 @@ DATA_DIR = Path(os.getenv("DATA_PATH", str(BASE_DIR / "data")))
 class Settings(BaseModel):
     # Network boundaries (DL-010)
     HOST: str = os.getenv("HOST", "127.0.0.1")
-    PORT: int = int(os.getenv("PORT", "8001"))
+    PORT: int = int(os.getenv("PORT", "8002"))
     CORS_ORIGINS: list[str] = (
         [o.strip() for o in os.getenv("CORS_ORIGINS").split(",") if o.strip()]
         if os.getenv("CORS_ORIGINS")
-        else ["http://127.0.0.1:5174", "http://localhost:5174"]
+        else ["http://127.0.0.1:5175", "http://localhost:5175"]
     )
     
     # Ingestion limits (DL-015, NFR-001)
@@ -37,6 +37,9 @@ class Settings(BaseModel):
     QUARANTINE_PATH: Path = DATA_DIR / "checkpoints" / "quarantine"
     PRESERVED_PATH: Path = DATA_DIR / "checkpoints" / "unresolved"
     DB_PATH: Path = DATA_DIR / "metadata.db"
+    FRONTEND_DIST_PATH: Path = Path(
+        os.getenv("FRONTEND_DIST_PATH", str(BASE_DIR.parent / "frontend" / "dist"))
+    )
 
     def ensure_directories(self) -> None:
         """Create storage directories with secure local permissions."""

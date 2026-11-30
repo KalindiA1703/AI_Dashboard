@@ -39,7 +39,7 @@ app = FastAPI(
     default_response_class=SafeJSONResponse
 )
 
-# DL-010: Restrict CORS to localhost only (V3 frontend)
+# DL-010: Restrict CORS to localhost only (V4 frontend)
 app.add_middleware(
     CORSMiddleware,
     allow_origins=settings.CORS_ORIGINS,
@@ -815,7 +815,34 @@ def explore_chart_endpoint(dataset_id: str, req: ChartExploreRequest):
         raise HTTPException(status_code=500, detail=f"Chart exploration failed: {e}")
 
 
+def _configure_frontend_bundle(application: FastAPI, dist_dir: Path) -> None:
+    """Serve the built React/Vite production bundle from FastAPI when available."""
+    if not dist_dir.is_dir():
+        return
+    index_file = dist_dir / "index.html"
+    if not index_file.is_file():
+        return
+
+    from fastapi.staticfiles import StaticFiles
+
+    dist_root = dist_dir.resolve()
+    assets_dir = dist_root / "assets"
+    if assets_dir.is_dir():
+        application.mount("/assets", StaticFiles(directory=str(assets_dir)), name="frontend-assets")
+
+    @application.get("/{full_path:path}", include_in_schema=False)
+    def serve_frontend_spa(full_path: str):
+        if full_path == "api" or full_path.startswith("api/"):
+            raise HTTPException(status_code=404, detail="Not Found")
+
+        if full_path:
+            candidate = (dist_root / full_path).resolve()
+            if candidate.is_relative_to(dist_root) and candidate.is_file():
+                return FileResponse(candidate)
+
+        return FileResponse(index_file)
 
 
+_configure_frontend_bundle(app, settings.FRONTEND_DIST_PATH)
 
 
