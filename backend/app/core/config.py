@@ -18,7 +18,16 @@ class Settings(BaseModel):
     CORS_ORIGINS: list[str] = (
         [o.strip() for o in os.getenv("CORS_ORIGINS").split(",") if o.strip()]
         if os.getenv("CORS_ORIGINS")
-        else ["http://127.0.0.1:5175", "http://localhost:5175"]
+        else [
+            "http://127.0.0.1:5175",
+            "http://localhost:5175",
+            "http://127.0.0.1:8002",
+            "http://localhost:8002",
+            "http://127.0.0.1:5173",
+            "http://localhost:5173",
+            "http://127.0.0.1:3000",
+            "http://localhost:3000",
+        ]
     )
     
     # Ingestion limits (DL-015, NFR-001)

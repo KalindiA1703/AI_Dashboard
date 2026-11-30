@@ -39,10 +39,11 @@ app = FastAPI(
     default_response_class=SafeJSONResponse
 )
 
-# DL-010: Restrict CORS to localhost only (V4 frontend)
+# DL-010: Restrict CORS to localhost and deployed frontend environments
 app.add_middleware(
     CORSMiddleware,
     allow_origins=settings.CORS_ORIGINS,
+    allow_origin_regex=r"^https?://(localhost|127\.0\.0\.1)(:[0-9]+)?$|^https://.*\.vercel\.app$",
     allow_credentials=True,
     allow_methods=["GET", "POST", "PUT", "DELETE"],
     allow_headers=["*"],
