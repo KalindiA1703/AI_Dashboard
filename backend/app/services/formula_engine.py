@@ -159,6 +159,134 @@ def build_plain_language_formula(
         return format_op_desc(op1_col, op1_operation, op1_filters)
 
 
+def _detect_query_filter_matches(
+    query: str,
+    df: pd.DataFrame,
+    obs_cols: List[Dict[str, Any]],
+) -> List[Dict[str, Any]]:
+    """Scan categorical/status columns in df for values explicitly mentioned in the user's KPI query."""
+    q_lower = query.lower().strip()
+    if not q_lower or df.empty:
+        return []
+
+    stop_tokens = {
+        "the", "and", "for", "with", "from", "that", "this", "all", "per",
+        "total", "count", "sum", "avg", "average", "mean", "min", "max",
+        "lowest", "highest", "rate", "percentage", "percent", "ratio",
+        "share", "employees", "employee", "staff", "people", "worker",
+        "workers", "headcount", "number", "of", "in", "by", "yes", "no",
+    }
+
+    matches: List[Dict[str, Any]] = []
+    seen_cols = set()
+
+    for col_meta in obs_cols:
+        col_name = col_meta.get("name")
+        if not col_name or col_name not in df.columns or col_name in seen_cols:
+            continue
+        # Focus on non-numeric / boolean / low-cardinality categorical columns
+        if col_meta.get("is_numeric") and not col_meta.get("is_boolean"):
+            continue
+        distinct_cnt = int(col_meta.get("distinct_count", 0) or 0)
+        if distinct_cnt < 2 or distinct_cnt > 35:
+            continue
+
+        raw_vals = [str(v).strip() for v in df[col_name].dropna().unique().tolist() if str(v).strip()]
+        # Sort longest values first so "Female" checks before "Male" if ever ambiguous, though we use \b word boundaries
+        for val in sorted(raw_vals, key=len, reverse=True):
+            val_lower = val.lower()
+            if len(val_lower) < 2 or val_lower in stop_tokens:
+                continue
+            # Match whole token / phrase with word boundaries so "male" does not match inside "female"
+            pattern = rf"(?<![a-z0-9]){re.escape(val_lower)}(?![a-z0-9])"
+            if re.search(pattern, q_lower):
+                seen_cols.add(col_name)
+                matches.append({
+                    "column": col_name,
+                    "operator": "equals",
+                    "value": val,
+                    "logic": "AND",
+                    "all_values": raw_vals[:8],
+                })
+                break
+
+    return matches
+
+
+def _attach_guided_hints(proposal: Dict[str, Any], df: pd.DataFrame) -> Dict[str, Any]:
+    """Attach simple, student-friendly step-by-step coaching hints derived from real dataset metadata."""
+    op1 = proposal.get("operand_1") or {}
+    op1_col = op1.get("column", "")
+    op1_op = op1.get("operation", "distinct_count")
+    op1_filters = op1.get("filters") or []
+    is_ratio = proposal.get("formula_structure") == "ratio_percentage"
+
+    op_plain = {
+        "distinct_count": "Count Unique",
+        "count": "Count All Rows",
+        "sum": "Total (Sum)",
+        "average": "Average",
+        "min": "Lowest (Min)",
+        "max": "Highest (Max)",
+    }.get(op1_op, op1_op.title())
+
+    if is_ratio:
+        step1_hint = (
+            "This sounds like a Percentage / Rate (%). Keep 'Percentage / Rate' if you want a % share, "
+            "or switch to 'Single Number' if you only want the count."
+        )
+    elif op1_filters:
+        step1_hint = (
+            "Choose 'Single Number' to count/measure this group directly, or pick 'Percentage / Rate (%)' "
+            "to see what % of the total they represent."
+        )
+    else:
+        step1_hint = (
+            "Choose 'Single Number' for an exact count, sum, or average. "
+            "Pick 'Percentage / Rate (%)' if you want to compare one group against a total."
+        )
+
+    if op1_op == "distinct_count":
+        step2_hint = (
+            f"Choose column '{op1_col}' and calculation '{op_plain}' so each record/person is counted once without duplicates."
+        )
+    elif op1_op in ["sum", "average", "min", "max"]:
+        step2_hint = (
+            f"Choose numeric column '{op1_col}' and calculation '{op_plain}'."
+        )
+    else:
+        step2_hint = f"Choose column '{op1_col}' and calculation '{op_plain}'."
+
+    if op1_filters:
+        f0 = op1_filters[0]
+        f_col = f0.get("column", "")
+        f_val = f0.get("value", "")
+        vals_preview = []
+        if f_col and f_col in df.columns:
+            vals_preview = [str(x) for x in df[f_col].dropna().unique().tolist()[:5]]
+        vals_note = f" (options in your data: {', '.join(vals_preview)})" if vals_preview else ""
+        step3_hint = (
+            f"Your data has '{f_val}' inside column '{f_col}'{vals_note}. "
+            f"Check or confirm the condition '{f_col} = {f_val}' below, or add more filters."
+        )
+    else:
+        step3_hint = (
+            "Leave filters empty to include all rows, or click '+ Add Condition' to filter by a column (such as Gender, Department, or Attrition)."
+        )
+
+    proposal["guided_hints"] = {
+        "step1_type": step1_hint,
+        "step2_measure": step2_hint,
+        "step3_filter": step3_hint,
+        "suggested_column": op1_col,
+        "suggested_operation": op1_op,
+        "suggested_filters": op1_filters,
+        "recommended_is_ratio": is_ratio,
+        "has_filter_hint": len(op1_filters) > 0,
+    }
+    return proposal
+
+
 def interpret_kpi_request(
     query: str,
     df: pd.DataFrame,
@@ -204,6 +332,13 @@ def interpret_kpi_request(
             "unique_values": vals,
             "count": len(vals)
         })
+
+    # 2b. Scan categorical values mentioned directly in the user's query (e.g., "Female", "Sales")
+    detected_filter_matches = _detect_query_filter_matches(query, df, obs_cols)
+    detected_filters = [
+        {"column": m["column"], "operator": m["operator"], "value": m["value"], "logic": m.get("logic", "AND")}
+        for m in detected_filter_matches
+    ]
 
     # Base proposal template
     proposal: Dict[str, Any] = {
@@ -350,52 +485,60 @@ def interpret_kpi_request(
                 [{"column": filter_col, "operator": "equals", "value": filter_val}] if filter_col and filter_val else []
             )
         })
-        return proposal
+        return _attach_guided_hints(proposal, df)
 
     # =========================================================================
     # Pattern 2: Total Entities (Total Employees, Total Customers, Headcount, Total Orders)
     # =========================================================================
     if any(k in q_lower for k in ["total", "count", "headcount", "number of", "volume"]) and not any(k in q_lower for k in ["sales", "revenue", "salary", "rate", "cost", "price", "avg", "average"]):
+        filter_desc = (
+            f" Filtered by {', '.join([f'{f['column']} = {f['value']}' for f in detected_filters])}."
+            if detected_filters else ""
+        )
         discovery = (
             f"I inspected the dataset ({row_count} rows). Located identifier '{primary_key_col}' ({key_distinct_count} distinct). "
-            f"{grain_explanation}"
+            f"{grain_explanation}{filter_desc}"
         )
-        
+
         unit_label = "Employees" if any(k in q_lower for k in ["emp", "headcount", "staff"]) else "count"
-        
+        rec_formula = "conditional_count" if detected_filters else ("distinct_count" if is_key_unique or key_distinct_count > 0 else "count")
+
         proposal.update({
             "status": "draft",
-            "interpretation": f"Count unique entities identified by '{primary_key_col}'.",
+            "interpretation": f"Count unique entities identified by '{primary_key_col}'{' matching your filter' if detected_filters else ''}.",
             "ai_discovery_summary": discovery,
             "formula_structure": "simple_aggregation",
-            "recommended_formula": "distinct_count" if is_key_unique or key_distinct_count > 0 else "count",
+            "recommended_formula": rec_formula,
             "formula_options": ["distinct_count", "count"],
-            "field_mappings": {"entity_column": primary_key_col},
-            "filters": [],
+            "field_mappings": {
+                "entity_column": primary_key_col,
+                **({"filter_column": detected_filters[0]["column"], "filter_value": detected_filters[0]["value"]} if detected_filters else {})
+            },
+            "filters": detected_filters,
             "operand_1": {
                 "source_table": "active_dataset",
                 "column": primary_key_col,
                 "operation": "distinct_count",
-                "filters": []
+                "filters": detected_filters
             },
             "units": unit_label,
             "precision": 0,
             "candidate_approaches": [
                 {
                     "id": "distinct_entities",
-                    "title": f"Distinct Count of '{primary_key_col}'",
+                    "title": f"Distinct Count of '{primary_key_col}'" + (f" ({detected_filters[0]['column']} = '{detected_filters[0]['value']}')" if detected_filters else ""),
                     "description": f"Deduplicates multiple records and counts unique entities ({key_distinct_count} unique).",
                     "formula_structure": "simple_aggregation",
-                    "operand_1": {"source_table": "active_dataset", "column": primary_key_col, "operation": "distinct_count", "filters": []},
+                    "operand_1": {"source_table": "active_dataset", "column": primary_key_col, "operation": "distinct_count", "filters": detected_filters},
                     "units": unit_label,
                     "precision": 0
                 },
                 {
                     "id": "row_count",
                     "title": "Total Record / Row Count",
-                    "description": f"Counts all raw event rows ({row_count} rows total).",
+                    "description": f"Counts all matching raw rows ({row_count} rows total).",
                     "formula_structure": "simple_aggregation",
-                    "operand_1": {"source_table": "active_dataset", "column": primary_key_col, "operation": "count", "filters": []},
+                    "operand_1": {"source_table": "active_dataset", "column": primary_key_col, "operation": "count", "filters": detected_filters},
                     "units": "records",
                     "precision": 0
                 }
@@ -403,9 +546,9 @@ def interpret_kpi_request(
             "clarification_questions": [] if is_key_unique else [
                 f"Column '{primary_key_col}' has duplicate rows ({key_distinct_count} distinct vs {row_count} total). Confirm if you wish to count unique entities or raw rows."
             ],
-            "plain_language_formula": build_plain_language_formula("simple_aggregation", primary_key_col, "distinct_count", [])
+            "plain_language_formula": build_plain_language_formula("simple_aggregation", primary_key_col, "distinct_count", detected_filters)
         })
-        return proposal
+        return _attach_guided_hints(proposal, df)
 
     # =========================================================================
     # Pattern 3: Ratios, Percentages, Attrition Rate, Churn Rate, Turnover Rate, Conversion Rate
@@ -423,6 +566,9 @@ def interpret_kpi_request(
         actual_vals = [str(x) for x in df[status_col].dropna().unique().tolist()] if status_col and status_col in df.columns else []
         leaver_val = next((v for v in actual_vals if any(l in v.lower() for l in ["yes", "exited", "terminated", "churned", "1", "left"])), actual_vals[0] if actual_vals else "Yes")
 
+        extra_filters = [f for f in detected_filters if f["column"] != status_col]
+        num_filters = ([{"column": status_col, "operator": "equals", "value": leaver_val, "logic": "AND"}] if status_col else []) + extra_filters
+
         discovery = (
             f"I identified '{query}' as a Ratio/Percentage KPI. Found entity identifier '{primary_key_col}' ({key_distinct_count} unique) "
             f"and status column '{status_col}' with values {actual_vals}."
@@ -435,20 +581,20 @@ def interpret_kpi_request(
         approaches = [
             {
                 "id": "leavers_over_distinct_headcount",
-                "title": f"Leavers ({status_col} = '{leaver_val}') ÷ Total Distinct Entities × 100",
+                "title": f"Percentage: Leavers ({status_col} = '{leaver_val}') ÷ Total Distinct Entities × 100",
                 "description": f"Calculates rate of departed entities over the total distinct entities observed in the dataset ({key_distinct_count} distinct).",
                 "formula_structure": "ratio_percentage",
                 "operand_1": {
                     "source_table": "active_dataset",
                     "column": primary_key_col,
                     "operation": "distinct_count",
-                    "filters": [{"column": status_col, "operator": "equals", "value": leaver_val, "logic": "AND"}] if status_col else []
+                    "filters": num_filters
                 },
                 "operand_2": {
                     "source_table": "active_dataset",
                     "column": primary_key_col,
                     "operation": "distinct_count",
-                    "filters": []
+                    "filters": extra_filters
                 },
                 "multiplier": 100.0,
                 "units": "percentage",
@@ -456,24 +602,38 @@ def interpret_kpi_request(
             },
             {
                 "id": "leavers_over_total_records",
-                "title": f"Leavers ({status_col} = '{leaver_val}') ÷ Total Dataset Rows × 100",
+                "title": f"Percentage: Leavers ({status_col} = '{leaver_val}') ÷ Total Dataset Rows × 100",
                 "description": f"Calculates departed event rows over total raw records ({row_count} rows).",
                 "formula_structure": "ratio_percentage",
                 "operand_1": {
                     "source_table": "active_dataset",
                     "column": primary_key_col,
                     "operation": "count",
-                    "filters": [{"column": status_col, "operator": "equals", "value": leaver_val, "logic": "AND"}] if status_col else []
+                    "filters": num_filters
                 },
                 "operand_2": {
                     "source_table": "active_dataset",
                     "column": primary_key_col,
                     "operation": "count",
-                    "filters": []
+                    "filters": extra_filters
                 },
                 "multiplier": 100.0,
                 "units": "percentage",
                 "precision": 1
+            },
+            {
+                "id": "leavers_count_only",
+                "title": f"Count Only: {status_col} = '{leaver_val}'",
+                "description": f"Counts how many unique '{primary_key_col}' have '{status_col}' = '{leaver_val}' as a plain number.",
+                "formula_structure": "simple_aggregation",
+                "operand_1": {
+                    "source_table": "active_dataset",
+                    "column": primary_key_col,
+                    "operation": "distinct_count",
+                    "filters": num_filters
+                },
+                "units": "Employees" if "emp" in primary_key_col.lower() else "count",
+                "precision": 0
             }
         ]
 
@@ -497,7 +657,7 @@ def interpret_kpi_request(
                 "filter_value": leaver_val,
                 "denominator_type": "distinct_headcount"
             },
-            "filters": [{"column": status_col, "operator": "equals", "value": leaver_val}] if status_col else [],
+            "filters": num_filters,
             "operand_1": approaches[0]["operand_1"],
             "operand_2": approaches[0]["operand_2"],
             "multiplier": 100.0,
@@ -508,20 +668,105 @@ def interpret_kpi_request(
             "known_limitations": known_limits,
             "clarification_questions": [
                 f"In '{status_col}', please confirm if '{leaver_val}' represents departing entities.",
-                "Select your preferred denominator: Distinct total entities vs. Total raw rows."
+                "Choose whether you want Attrition Rate (%) or just the Count of departed employees."
             ],
             "plain_language_formula": build_plain_language_formula(
                 "ratio_percentage",
                 primary_key_col,
                 "distinct_count",
-                [{"column": status_col, "operator": "equals", "value": leaver_val}] if status_col else [],
+                num_filters,
                 primary_key_col,
                 "distinct_count",
-                [],
+                extra_filters,
                 multiplier=100.0
             )
         })
-        return proposal
+        return _attach_guided_hints(proposal, df)
+
+    # =========================================================================
+    # Pattern 3B: Filtered Entity / Group Count (e.g., "Female Employees", "Sales Staff")
+    # =========================================================================
+    is_measure_intent = any(k in q_lower for k in [
+        "avg", "average", "mean", "sum", "salary", "income", "pay", "compensation",
+        "revenue", "amount", "price", "cost", "spend", "profit", "bonus", "age",
+        "tenure", "min", "max", "lowest", "highest"
+    ])
+    if detected_filters and not is_measure_intent:
+        first_flt = detected_filter_matches[0]
+        f_col = first_flt["column"]
+        f_val = first_flt["value"]
+        sample_vals = first_flt.get("all_values", [])
+        unit_label = "Employees" if any(k in q_lower for k in ["emp", "staff", "worker", "people"]) or "emp" in primary_key_col.lower() else "count"
+
+        approaches = [
+            {
+                "id": "filtered_entity_count",
+                "title": f"Count Unique '{primary_key_col}' where {f_col} = '{f_val}'",
+                "description": f"Counts unique entities in '{primary_key_col}' matching {', '.join([f'{f['column']} = {f['value']}' for f in detected_filters])}.",
+                "formula_structure": "simple_aggregation",
+                "operand_1": {
+                    "source_table": "active_dataset",
+                    "column": primary_key_col,
+                    "operation": "distinct_count",
+                    "filters": detected_filters
+                },
+                "units": unit_label,
+                "precision": 0
+            },
+            {
+                "id": "filtered_entity_share_pct",
+                "title": f"Percentage (%) where {f_col} = '{f_val}' out of Total",
+                "description": f"Calculates what percentage of all '{primary_key_col}' have {f_col} = '{f_val}'.",
+                "formula_structure": "ratio_percentage",
+                "operand_1": {
+                    "source_table": "active_dataset",
+                    "column": primary_key_col,
+                    "operation": "distinct_count",
+                    "filters": detected_filters
+                },
+                "operand_2": {
+                    "source_table": "active_dataset",
+                    "column": primary_key_col,
+                    "operation": "distinct_count",
+                    "filters": []
+                },
+                "multiplier": 100.0,
+                "units": "percentage",
+                "precision": 1
+            }
+        ]
+
+        discovery = (
+            f"Found value '{f_val}' inside column '{f_col}' (values: {sample_vals}). "
+            f"Suggested count using entity ID '{primary_key_col}' with filter {f_col} = '{f_val}'."
+        )
+
+        proposal.update({
+            "status": "draft",
+            "interpretation": f"Count unique '{primary_key_col}' where {f_col} = '{f_val}'.",
+            "ai_discovery_summary": discovery,
+            "formula_structure": "simple_aggregation",
+            "recommended_formula": "conditional_count",
+            "formula_options": ["distinct_count", "count", "ratio_percentage"],
+            "field_mappings": {
+                "entity_column": primary_key_col,
+                "filter_column": f_col,
+                "filter_value": f_val,
+            },
+            "filters": detected_filters,
+            "operand_1": approaches[0]["operand_1"],
+            "operand_2": None,
+            "units": unit_label,
+            "precision": 0,
+            "candidate_approaches": approaches,
+            "clarification_questions": [
+                f"Confirm if you want a headcount number or % share for {f_col} = '{f_val}'."
+            ],
+            "plain_language_formula": build_plain_language_formula(
+                "simple_aggregation", primary_key_col, "distinct_count", detected_filters
+            )
+        })
+        return _attach_guided_hints(proposal, df)
 
     # =========================================================================
     # Pattern 4: Averages, Sums, Financial & Operational Measures (Sales, Revenue, Salary, etc.)
@@ -531,13 +776,26 @@ def interpret_kpi_request(
     is_min = "min" in q_lower or "lowest" in q_lower
     is_max = "max" in q_lower or "highest" in q_lower
 
-    matched_measure, conf, candidates = fuzzy_match_column(q_lower, [m["column"] for m in cand_measures])
-    if not matched_measure and cand_measures:
-        matched_measure = cand_measures[0]["column"]
+    # Exclude constant numeric columns (e.g., EmployeeCount = 1) unless explicitly requested
+    usable_measures = []
+    for m in cand_measures:
+        m_name = m["column"]
+        m_meta = next((c for c in obs_cols if c["name"] == m_name), None)
+        stats = m_meta.get("stats", {}) if m_meta else {}
+        is_constant = stats.get("min") is not None and stats.get("min") == stats.get("max")
+        if is_constant and m_name.lower() not in q_lower:
+            continue
+        usable_measures.append(m_name)
+    if not usable_measures:
+        usable_measures = [m["column"] for m in cand_measures]
+
+    matched_measure, conf, candidates = fuzzy_match_column(q_lower, usable_measures)
+    if not matched_measure and usable_measures:
+        matched_measure = usable_measures[0]
 
     if matched_measure:
         op = "average" if is_avg else ("min" if is_min else ("max" if is_max else "sum"))
-        unit_type = "currency" if any(k in matched_measure.lower() for k in ["salary", "sales", "revenue", "price", "cost", "amount", "bonus", "spend"]) else "number"
+        unit_type = "currency" if any(k in matched_measure.lower() for k in ["salary", "sales", "revenue", "price", "cost", "amount", "bonus", "spend", "income"]) else "number"
         measure_meta = next((c for c in obs_cols if c["name"] == matched_measure), None)
         stats = measure_meta.get("stats", {}) if measure_meta else {}
 
@@ -554,12 +812,12 @@ def interpret_kpi_request(
             "recommended_formula": op,
             "formula_options": ["sum", "average", "min", "max"],
             "field_mappings": {"measure_column": matched_measure},
-            "filters": [],
+            "filters": detected_filters,
             "operand_1": {
                 "source_table": "active_dataset",
                 "column": matched_measure,
                 "operation": op,
-                "filters": []
+                "filters": detected_filters
             },
             "units": unit_type,
             "precision": 2 if unit_type == "currency" else 1,
@@ -567,9 +825,9 @@ def interpret_kpi_request(
                 {
                     "id": f"{op}_{matched_measure}",
                     "title": f"{op.upper()} of '{matched_measure}'",
-                    "description": f"Calculates {op} across all valid numerical values in '{matched_measure}'.",
+                    "description": f"Calculates {op} across valid numerical values in '{matched_measure}'.",
                     "formula_structure": "simple_aggregation",
-                    "operand_1": {"source_table": "active_dataset", "column": matched_measure, "operation": op, "filters": []},
+                    "operand_1": {"source_table": "active_dataset", "column": matched_measure, "operation": op, "filters": detected_filters},
                     "units": unit_type,
                     "precision": 2 if unit_type == "currency" else 1
                 }
@@ -577,9 +835,9 @@ def interpret_kpi_request(
             "clarification_questions": [] if conf >= 0.8 else [
                 f"Matched to numerical column '{matched_measure}' (confidence {int(conf*100)}%). Confirm if this is the correct field."
             ],
-            "plain_language_formula": build_plain_language_formula("simple_aggregation", matched_measure, op, [])
+            "plain_language_formula": build_plain_language_formula("simple_aggregation", matched_measure, op, detected_filters)
         })
-        return proposal
+        return _attach_guided_hints(proposal, df)
 
     # Fallback generic discovery
     proposal.update({
@@ -591,13 +849,13 @@ def interpret_kpi_request(
                 "title": f"Distinct Count of '{primary_key_col}'",
                 "description": f"Counts unique entries in '{primary_key_col}'.",
                 "formula_structure": "simple_aggregation",
-                "operand_1": {"source_table": "active_dataset", "column": primary_key_col, "operation": "distinct_count", "filters": []},
+                "operand_1": {"source_table": "active_dataset", "column": primary_key_col, "operation": "distinct_count", "filters": detected_filters},
                 "units": "count",
                 "precision": 0
             }
         ]
     })
-    return proposal
+    return _attach_guided_hints(proposal, df)
 
 
 def apply_filter_condition(series: pd.Series, operator: str, value: Any, values: Optional[List[Any]] = None) -> pd.Series:

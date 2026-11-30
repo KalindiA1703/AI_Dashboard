@@ -1,14 +1,13 @@
 import React, { useState } from "react";
 import type { InspectionResponse, DashboardTheme } from "../types";
-import { API_BASE_URL } from "../config/api";
 
 export const AVAILABLE_THEMES: DashboardTheme[] = [
   {
     id: "midnight-executive",
     name: "Midnight Executive",
-    tagline: "Ultra-sleek C-suite dark mode with electric indigo & ice cyan accents",
-    description: "Built for high-contrast executive decision-making. Delivers crisp typography and commanding visual hierarchy with deep navy surfaces.",
-    bestFor: "Executive Dashboards, Enterprise SaaS, Operations Telemetry",
+    tagline: "Deep navy dark mode with blue & green accents",
+    description: "Dark mode with deep navy surfaces and crisp contrast.",
+    bestFor: "General Reports",
     palette: {
       bg: "#0b0f19",
       cardBg: "#111827",
@@ -24,9 +23,9 @@ export const AVAILABLE_THEMES: DashboardTheme[] = [
   {
     id: "emerald-nebula",
     name: "Emerald Nebula",
-    tagline: "Deep forest pine with vibrant mint neon & aurora telemetry highlights",
-    description: "Engineered for sustainable growth, wealth tracking, and fintech analytics. High-energy green gradients emphasize revenue velocity and positive margins.",
-    bestFor: "Fintech, Wealth Management, ESG Metrics, Bio-Tech",
+    tagline: "Dark forest green with bright mint highlights",
+    description: "Green-toned dark theme suited for growth and finance.",
+    bestFor: "Finance & Growth",
     palette: {
       bg: "#051b14",
       cardBg: "#0b281f",
@@ -42,9 +41,9 @@ export const AVAILABLE_THEMES: DashboardTheme[] = [
   {
     id: "solar-horizon",
     name: "Solar Horizon",
-    tagline: "Warm dusk charcoal backdrop with radiant amber, coral & tangerine gradients",
-    description: "Optimized for consumer brands, retail velocity, and conversion tracking. Warm vibrant hues naturally draw focus to critical volume thresholds.",
-    bestFor: "E-Commerce, Consumer Sales, Retail Inventory, Marketing ROI",
+    tagline: "Warm dark plum with coral, orange & amber accents",
+    description: "Warm high-energy colors for sales and marketing.",
+    bestFor: "Sales & Marketing",
     palette: {
       bg: "#180d1d",
       cardBg: "#24142b",
@@ -60,9 +59,9 @@ export const AVAILABLE_THEMES: DashboardTheme[] = [
   {
     id: "prism-cyberpunk",
     name: "Prism Cyberpunk",
-    tagline: "Deep obsidian black with hyper-violet & electric laser blue contrast",
-    description: "Designed for engineering telemetry, AI compute clusters, and crypto analytics. High-contrast neon aesthetics guarantee instant anomaly detection.",
-    bestFor: "AI & ML Infrastructure, Cloud Telemetry, Developer Tools, Web3",
+    tagline: "Black backdrop with vivid purple & cyan contrast",
+    description: "Bold neon highlights on a pure dark backdrop.",
+    bestFor: "Tech & Operations",
     palette: {
       bg: "#09090f",
       cardBg: "#12121e",
@@ -78,9 +77,9 @@ export const AVAILABLE_THEMES: DashboardTheme[] = [
   {
     id: "titanium-light",
     name: "Titanium Minimalist Light",
-    tagline: "Clean porcelain white with royal cobalt & precision slate typography",
-    description: "A pristine high-contrast light theme built for formal audit presentations, PDF exports, and institutional boardroom presentations.",
-    bestFor: "Annual Reports, Boardroom Audits, Print & PDF Documentation",
+    tagline: "Clean white & light gray with classic blue accents",
+    description: "Crisp light mode ideal for printing and sharing.",
+    bestFor: "Print & Presentations",
     palette: {
       bg: "#f8fafc",
       cardBg: "#ffffff",
@@ -100,6 +99,7 @@ interface ThemeSelectionViewProps {
   onBack: () => void;
   onReset: () => void;
   onProceedNext: (theme: DashboardTheme) => void;
+  onSelectTheme?: (theme: DashboardTheme) => void;
   initialThemeId?: string;
   onSaveDraftAndExit?: () => void;
 }
@@ -107,252 +107,135 @@ interface ThemeSelectionViewProps {
 export const ThemeSelectionView: React.FC<ThemeSelectionViewProps> = ({
   inspection,
   onBack,
-  onReset,
   onProceedNext,
+  onSelectTheme,
   initialThemeId = "midnight-executive",
-  onSaveDraftAndExit,
 }) => {
   const [selectedThemeId, setSelectedThemeId] = useState<string>(initialThemeId);
-  const [isConfirmed, setIsConfirmed] = useState<boolean>(false);
-  const [confirmationNotice, setConfirmationNotice] = useState<string | null>(null);
 
   const activeTheme = AVAILABLE_THEMES.find((t) => t.id === selectedThemeId) || AVAILABLE_THEMES[0];
-  const stateIndex = inspection.state_index ?? 0;
 
-  const handleSelectTheme = (themeId: string) => {
-    setSelectedThemeId(themeId);
-    setIsConfirmed(false);
-    setConfirmationNotice(null);
-  };
-
-  const handleConfirmTheme = () => {
-    setIsConfirmed(true);
-    setConfirmationNotice(
-      `Theme "${activeTheme.name}" confirmed! Color harmony and token styling are locked for your dashboard.`
-    );
-  };
-
-  const handleNextClick = () => {
-    if (!isConfirmed) {
-      handleConfirmTheme();
-    }
-    onProceedNext(activeTheme);
-  };
-
-  const handleDownloadCleanedReport = (format: "xlsx" | "csv" = "xlsx") => {
-    const url = `${API_BASE_URL}/api/datasets/${inspection.dataset_id}/export?format=${format}`;
-    const link = document.createElement("a");
-    link.href = url;
-    link.setAttribute("download", `cleaned_${inspection.original_filename.replace(/\.[^/.]+$/, "")}_state${stateIndex}.${format}`);
-    document.body.appendChild(link);
-    link.click();
-    document.body.removeChild(link);
-  };
+  const sampleBars = [
+    { label: "Q1", pct: 82 },
+    { label: "Q2", pct: 64 },
+    { label: "Q3", pct: 91 },
+    { label: "Q4", pct: 52 },
+    { label: "Q5", pct: 73 }
+  ];
 
   return (
     <div className="theme-selection-view">
-      {/* Top Header & Breadcrumb Context */}
-      <div className="inspection-header">
+      {/* Single Clean Header */}
+      <div className="inspection-header" style={{ marginBottom: "1.5rem" }}>
         <div>
-          <div style={{ display: "flex", alignItems: "center", gap: "0.75rem", marginBottom: "0.35rem" }}>
-            <h2 className="dataset-title">Dashboard Theme & Visual Harmony</h2>
-            <span className="badge badge-secure">
-              State {stateIndex} (Readiness Confirmed)
-            </span>
-            <span className="badge badge-phase">Step 3 of 4</span>
-          </div>
-          <div style={{ display: "flex", gap: "0.75rem", alignItems: "center", flexWrap: "wrap" }}>
-            <span className="meta-pill">Dataset: {inspection.dataset_name}</span>
-            <span className="meta-pill">{inspection.row_count.toLocaleString()} rows × {inspection.column_count} cols</span>
-            <span className="meta-pill">Original: {inspection.original_filename}</span>
-          </div>
+          <h2 className="dataset-title" style={{ marginBottom: "0.25rem" }}>
+            Choose Dashboard Theme
+          </h2>
+          <p style={{ fontSize: "0.88rem", color: "var(--text-secondary)", margin: 0 }}>
+            Pick the look and colors for your dashboard. You can change this later anytime.
+          </p>
         </div>
 
-        <div style={{ display: "flex", gap: "0.75rem", alignItems: "center" }}>
+        <div style={{ display: "flex", gap: "0.75rem", alignItems: "center", flexWrap: "wrap" }}>
           <button
-            className="btn btn-secondary"
-            onClick={() => handleDownloadCleanedReport("xlsx")}
-            title="Download cleaned report as Excel spreadsheet"
-            style={{ display: "inline-flex", alignItems: "center", gap: "0.4rem" }}
-          >
-            <span>📥 Download Cleaned Excel</span>
-          </button>
-          <button
+            type="button"
             className="btn btn-secondary"
             onClick={onBack}
-            title="Return to data inspection and cleaning review without losing changes"
           >
-            ← Back to Data Review
+            ← Back to Cleaning
           </button>
-          <button className="btn btn-secondary" onClick={onReset}>
-            Upload Another Dataset
+          <button
+            type="button"
+            className="btn btn-primary"
+            onClick={() => onProceedNext(activeTheme)}
+          >
+            Use This Theme & Continue →
           </button>
         </div>
       </div>
 
-      {/* Progress Stepper Banner */}
-      <div className="card" style={{ padding: "1.25rem 1.5rem", marginBottom: "1.5rem" }}>
-        <div style={{ display: "flex", justifyContent: "space-between", alignItems: "center", flexWrap: "wrap", gap: "1rem" }}>
-          <div style={{ display: "flex", alignItems: "center", gap: "1.5rem", flexWrap: "wrap" }}>
-            <div style={{ display: "flex", alignItems: "center", gap: "0.5rem" }}>
-              <span className="badge" style={{ background: "rgba(16, 185, 129, 0.2)", color: "#6ee7b7" }}>✓ Step 1</span>
-              <span style={{ fontSize: "0.85rem", color: "var(--text-secondary)" }}>Ingestion & Profiling</span>
-            </div>
-            <span style={{ color: "var(--border-subtle)" }}>→</span>
-            <div style={{ display: "flex", alignItems: "center", gap: "0.5rem" }}>
-              <span className="badge" style={{ background: "rgba(16, 185, 129, 0.2)", color: "#6ee7b7" }}>✓ Step 2</span>
-              <span style={{ fontSize: "0.85rem", color: "var(--text-secondary)" }}>Quality & Cleaning</span>
-            </div>
-            <span style={{ color: "var(--border-subtle)" }}>→</span>
-            <div style={{ display: "flex", alignItems: "center", gap: "0.5rem" }}>
-              <span className="badge badge-phase">● Step 3</span>
-              <span style={{ fontSize: "0.88rem", fontWeight: 700, color: "var(--text-primary)" }}>Theme Selection & Confirmation</span>
-            </div>
-            <span style={{ color: "var(--border-subtle)" }}>→</span>
-            <div style={{ display: "flex", alignItems: "center", gap: "0.5rem" }}>
-              <span className="badge" style={{ background: "rgba(148, 163, 184, 0.15)", color: "#94a3b8" }}>🔒 Step 4</span>
-              <span style={{ fontSize: "0.85rem", color: "var(--text-muted)" }}>KPI & Visual Analytics (Next Milestone)</span>
-            </div>
-          </div>
-
-          <div style={{ display: "flex", gap: "0.75rem", alignItems: "center" }}>
-            {onSaveDraftAndExit && (
-              <button
-                type="button"
-                className="btn btn-secondary"
-                onClick={onSaveDraftAndExit}
-                style={{
-                  borderColor: "rgba(245, 158, 11, 0.4)",
-                  color: "#f59e0b",
-                  fontWeight: 600,
-                  fontSize: "0.85rem",
-                }}
-                title="Save current theme choice as draft and return to Home"
-              >
-                💾 Save Draft & Exit
-              </button>
-            )}
-            <button
-              className="btn btn-secondary"
-              onClick={handleConfirmTheme}
-              disabled={isConfirmed}
-              style={{ fontSize: "0.85rem" }}
-            >
-              {isConfirmed ? "✓ Theme Confirmed" : "Confirm This Theme"}
-            </button>
-            <button
-              className="btn btn-primary"
-              onClick={handleNextClick}
-              style={{ fontSize: "0.85rem" }}
-            >
-              Proceed to Next Stage →
-            </button>
-          </div>
-        </div>
-      </div>
-
-      {/* Confirmation Notification Banner */}
-      {confirmationNotice && (
-        <div className="alert-banner alert-success" style={{ marginBottom: "1.5rem" }}>
-          <svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2">
-            <polyline points="20 6 9 17 4 12" />
-          </svg>
-          <div>
-            <strong>Theme Confirmed:</strong> {confirmationNotice}
-          </div>
-        </div>
-      )}
-
-      {/* Main Grid: Theme Selectors & Live Interactive Preview */}
+      {/* Main Grid: Compact Theme List & Clean Live Preview */}
       <div style={{ display: "grid", gridTemplateColumns: "repeat(auto-fit, minmax(360px, 1fr))", gap: "1.5rem", marginBottom: "2rem" }}>
-        
-        {/* Left Column: Theme Options Cards */}
-        <div style={{ display: "flex", flexDirection: "column", gap: "1rem" }}>
-          <div>
-            <h3 style={{ fontSize: "1.2rem", fontWeight: 700, marginBottom: "0.3rem" }}>
-              Select a Dashboard Aesthetic
-            </h3>
-            <p style={{ fontSize: "0.85rem", color: "var(--text-secondary)" }}>
-              Choose a calibrated color palette tailored to your analytical domain and presentation audience.
-            </p>
-          </div>
+        {/* Left Column: Compact Theme Cards */}
+        <div style={{ display: "flex", flexDirection: "column", gap: "0.85rem" }}>
+          <h3 style={{ fontSize: "1.1rem", fontWeight: 700, marginBottom: "0.15rem" }}>
+            Available Themes
+          </h3>
 
           {AVAILABLE_THEMES.map((theme) => {
             const isSelected = theme.id === selectedThemeId;
             return (
               <div
                 key={theme.id}
-                onClick={() => handleSelectTheme(theme.id)}
+                role="button"
+                tabIndex={0}
+                onClick={() => {
+                  setSelectedThemeId(theme.id);
+                  onSelectTheme?.(theme);
+                }}
+                onKeyDown={(e) => {
+                  if (e.key === "Enter" || e.key === " ") {
+                    e.preventDefault();
+                    setSelectedThemeId(theme.id);
+                    onSelectTheme?.(theme);
+                  }
+                }}
                 style={{
                   background: isSelected ? "rgba(99, 102, 241, 0.1)" : "var(--bg-card)",
                   border: `2px solid ${isSelected ? "var(--accent-primary)" : "var(--border-subtle)"}`,
                   borderRadius: "var(--radius-md)",
-                  padding: "1.25rem 1.5rem",
+                  padding: "1rem 1.25rem",
                   cursor: "pointer",
                   transition: "all var(--transition-fast)",
                   boxShadow: isSelected ? "0 0 20px -3px rgba(99, 102, 241, 0.3)" : "none"
                 }}
               >
-                <div style={{ display: "flex", justifyContent: "space-between", alignItems: "flex-start", marginBottom: "0.5rem" }}>
+                <div style={{ display: "flex", justifyContent: "space-between", alignItems: "center", gap: "0.75rem" }}>
                   <div>
-                    <div style={{ display: "flex", alignItems: "center", gap: "0.6rem" }}>
-                      <h4 style={{ fontSize: "1.05rem", fontWeight: 700, color: "var(--text-primary)", margin: 0 }}>
+                    <div style={{ display: "flex", alignItems: "center", gap: "0.55rem" }}>
+                      <h4 style={{ fontSize: "1rem", fontWeight: 700, color: "var(--text-primary)", margin: 0 }}>
                         {theme.name}
                       </h4>
                       {isSelected && (
-                        <span className="badge badge-phase" style={{ fontSize: "0.7rem", padding: "0.15rem 0.5rem" }}>
-                          ● Active Selection
+                        <span className="badge badge-phase" style={{ fontSize: "0.68rem", padding: "0.12rem 0.5rem" }}>
+                          Selected
                         </span>
                       )}
                     </div>
-                    <p style={{ fontSize: "0.82rem", color: isSelected ? "#a5b4fc" : "var(--text-secondary)", marginTop: "0.25rem", fontStyle: "italic" }}>
+                    <p style={{ fontSize: "0.82rem", color: "var(--text-secondary)", margin: "0.25rem 0 0.6rem 0" }}>
                       {theme.tagline}
                     </p>
+                    <div style={{ display: "flex", gap: "0.4rem", alignItems: "center" }}>
+                      {theme.palette.chartColors.map((color, cIdx) => (
+                        <span
+                          key={cIdx}
+                          style={{
+                            width: "20px",
+                            height: "20px",
+                            borderRadius: "4px",
+                            background: color,
+                            border: "1px solid rgba(255, 255, 255, 0.15)",
+                            display: "inline-block"
+                          }}
+                        />
+                      ))}
+                    </div>
                   </div>
 
-                  <div style={{ display: "flex", alignItems: "center", gap: "0.4rem" }}>
-                    <span
-                      style={{
-                        width: "16px",
-                        height: "16px",
-                        borderRadius: "50%",
-                        border: `2px solid ${isSelected ? "var(--accent-primary)" : "var(--border-subtle)"}`,
-                        display: "flex",
-                        alignItems: "center",
-                        justifyContent: "center",
-                        background: isSelected ? "var(--accent-primary)" : "transparent"
-                      }}
-                    >
-                      {isSelected && <span style={{ width: "6px", height: "6px", borderRadius: "50%", background: "#ffffff" }} />}
-                    </span>
-                  </div>
-                </div>
-
-                <p style={{ fontSize: "0.83rem", color: "var(--text-secondary)", lineHeight: 1.45, marginBottom: "0.85rem" }}>
-                  {theme.description}
-                </p>
-
-                {/* Color Palette Swatches */}
-                <div style={{ display: "flex", alignItems: "center", justifyContent: "space-between", flexWrap: "wrap", gap: "0.5rem", paddingTop: "0.6rem", borderTop: "1px solid var(--border-subtle)" }}>
-                  <div style={{ display: "flex", gap: "0.4rem", alignItems: "center" }}>
-                    {theme.palette.chartColors.map((color, cIdx) => (
-                      <span
-                        key={cIdx}
-                        title={color}
-                        style={{
-                          width: "22px",
-                          height: "22px",
-                          borderRadius: "4px",
-                          background: color,
-                          border: "1px solid rgba(255, 255, 255, 0.15)",
-                          display: "inline-block"
-                        }}
-                      />
-                    ))}
-                  </div>
-
-                  <span style={{ fontSize: "0.75rem", color: "var(--text-muted)" }}>
-                    {theme.bestFor}
+                  <span
+                    style={{
+                      width: "16px",
+                      height: "16px",
+                      flexShrink: 0,
+                      borderRadius: "50%",
+                      border: `2px solid ${isSelected ? "var(--accent-primary)" : "var(--border-subtle)"}`,
+                      display: "flex",
+                      alignItems: "center",
+                      justifyContent: "center",
+                      background: isSelected ? "var(--accent-primary)" : "transparent"
+                    }}
+                  >
+                    {isSelected && <span style={{ width: "6px", height: "6px", borderRadius: "50%", background: "#ffffff" }} />}
                   </span>
                 </div>
               </div>
@@ -360,42 +243,31 @@ export const ThemeSelectionView: React.FC<ThemeSelectionViewProps> = ({
           })}
         </div>
 
-        {/* Right Column: Live Simulated Dashboard Preview */}
-        <div style={{ display: "flex", flexDirection: "column", gap: "1rem" }}>
-          <div>
-            <h3 style={{ fontSize: "1.2rem", fontWeight: 700, marginBottom: "0.3rem" }}>
-              Live Theme Preview
-            </h3>
-            <p style={{ fontSize: "0.85rem", color: "var(--text-secondary)" }}>
-              Real-time visualization of how metrics, cards, and charts render under <strong>{activeTheme.name}</strong>.
-            </p>
-          </div>
+        {/* Right Column: Clean Live Dashboard Preview */}
+        <div style={{ display: "flex", flexDirection: "column", gap: "0.85rem" }}>
+          <h3 style={{ fontSize: "1.1rem", fontWeight: 700, marginBottom: "0.15rem" }}>
+            Live Preview
+          </h3>
 
           <div
             style={{
               background: activeTheme.palette.bg,
               border: `1px solid ${activeTheme.palette.border}`,
               borderRadius: "var(--radius-lg)",
-              padding: "1.75rem",
+              padding: "1.5rem",
               boxShadow: "0 10px 30px -5px rgba(0, 0, 0, 0.4)",
               transition: "all 300ms ease"
             }}
           >
-            {/* Mock Dashboard Top Bar */}
-            <div style={{ display: "flex", justifyContent: "space-between", alignItems: "center", marginBottom: "1.5rem", paddingBottom: "1rem", borderBottom: `1px solid ${activeTheme.palette.border}` }}>
-              <div>
-                <span style={{ fontSize: "0.75rem", textTransform: "uppercase", letterSpacing: "0.06em", color: activeTheme.palette.textSecondary, fontWeight: 700 }}>
-                  Analytics Preview
-                </span>
-                <h4 style={{ fontSize: "1.2rem", fontWeight: 700, color: activeTheme.palette.textPrimary, margin: "0.15rem 0 0 0" }}>
-                  Executive Performance Overview
-                </h4>
-              </div>
-
+            {/* Preview Header */}
+            <div style={{ display: "flex", justifyContent: "space-between", alignItems: "center", marginBottom: "1.25rem", paddingBottom: "0.85rem", borderBottom: `1px solid ${activeTheme.palette.border}` }}>
+              <h4 style={{ fontSize: "1.15rem", fontWeight: 700, color: activeTheme.palette.textPrimary, margin: 0 }}>
+                {inspection.dataset_name}
+              </h4>
               <span
                 style={{
-                  fontSize: "0.78rem",
-                  padding: "0.25rem 0.65rem",
+                  fontSize: "0.75rem",
+                  padding: "0.22rem 0.65rem",
                   borderRadius: "var(--radius-full)",
                   background: `${activeTheme.palette.primary}25`,
                   color: activeTheme.palette.primary,
@@ -407,29 +279,21 @@ export const ThemeSelectionView: React.FC<ThemeSelectionViewProps> = ({
               </span>
             </div>
 
-            {/* Mock Metric Cards */}
-            <div style={{ display: "grid", gridTemplateColumns: "1fr 1fr", gap: "1rem", marginBottom: "1.5rem" }}>
+            {/* Clean Sample Metric Cards */}
+            <div style={{ display: "grid", gridTemplateColumns: "1fr 1fr", gap: "1rem", marginBottom: "1.25rem" }}>
               <div
                 style={{
                   background: activeTheme.palette.cardBg,
                   border: `1px solid ${activeTheme.palette.border}`,
                   borderRadius: "var(--radius-md)",
-                  padding: "1.25rem"
+                  padding: "1.15rem"
                 }}
               >
-                <span style={{ fontSize: "0.78rem", color: activeTheme.palette.textSecondary, display: "block", marginBottom: "0.35rem" }}>
-                  Verified Dataset Volume
+                <span style={{ fontSize: "0.78rem", color: activeTheme.palette.textSecondary, display: "block", marginBottom: "0.3rem" }}>
+                  Total Records
                 </span>
-                <div style={{ fontSize: "1.65rem", fontWeight: 700, color: activeTheme.palette.textPrimary, fontFamily: "var(--font-mono)" }}>
+                <div style={{ fontSize: "1.6rem", fontWeight: 700, color: activeTheme.palette.textPrimary, fontFamily: "var(--font-mono)" }}>
                   {inspection.row_count.toLocaleString()}
-                </div>
-                <div style={{ display: "flex", alignItems: "center", gap: "0.4rem", marginTop: "0.4rem" }}>
-                  <span style={{ fontSize: "0.75rem", color: activeTheme.palette.accent, fontWeight: 600 }}>
-                    ↑ 100% Verified
-                  </span>
-                  <span style={{ fontSize: "0.75rem", color: activeTheme.palette.textSecondary }}>
-                    State {stateIndex} Checkpointed
-                  </span>
                 </div>
               </div>
 
@@ -438,98 +302,49 @@ export const ThemeSelectionView: React.FC<ThemeSelectionViewProps> = ({
                   background: activeTheme.palette.cardBg,
                   border: `1px solid ${activeTheme.palette.border}`,
                   borderRadius: "var(--radius-md)",
-                  padding: "1.25rem"
+                  padding: "1.15rem"
                 }}
               >
-                <span style={{ fontSize: "0.78rem", color: activeTheme.palette.textSecondary, display: "block", marginBottom: "0.35rem" }}>
-                  Schema Columns
+                <span style={{ fontSize: "0.78rem", color: activeTheme.palette.textSecondary, display: "block", marginBottom: "0.3rem" }}>
+                  Columns Included
                 </span>
-                <div style={{ fontSize: "1.65rem", fontWeight: 700, color: activeTheme.palette.textPrimary, fontFamily: "var(--font-mono)" }}>
-                  {inspection.column_count} Fields
-                </div>
-                <div style={{ display: "flex", alignItems: "center", gap: "0.4rem", marginTop: "0.4rem" }}>
-                  <span style={{ fontSize: "0.75rem", color: activeTheme.palette.secondary, fontWeight: 600 }}>
-                    Logical Fingerprint
-                  </span>
-                  <span style={{ fontSize: "0.75rem", color: activeTheme.palette.textSecondary, fontFamily: "var(--font-mono)" }}>
-                    {inspection.logical_fingerprint.slice(0, 8)}...
-                  </span>
+                <div style={{ fontSize: "1.6rem", fontWeight: 700, color: activeTheme.palette.textPrimary, fontFamily: "var(--font-mono)" }}>
+                  {inspection.column_count}
                 </div>
               </div>
             </div>
 
-            {/* Mock Chart & Distribution Area */}
+            {/* Clean Sample Chart Preview */}
             <div
               style={{
                 background: activeTheme.palette.cardBg,
                 border: `1px solid ${activeTheme.palette.border}`,
                 borderRadius: "var(--radius-md)",
-                padding: "1.25rem",
-                marginBottom: "1.5rem"
+                padding: "1.25rem"
               }}
             >
-              <div style={{ display: "flex", justifyContent: "space-between", alignItems: "center", marginBottom: "1rem" }}>
-                <span style={{ fontSize: "0.85rem", fontWeight: 600, color: activeTheme.palette.textPrimary }}>
-                  Distribution Palette Visualizer
-                </span>
-                <span style={{ fontSize: "0.75rem", color: activeTheme.palette.textSecondary }}>
-                  5 Multi-Series Channels
-                </span>
-              </div>
+              <span style={{ fontSize: "0.85rem", fontWeight: 600, color: activeTheme.palette.textPrimary, display: "block", marginBottom: "1rem" }}>
+                Sample Chart Colors
+              </span>
 
-              {/* Simulated Multi-Color Segment Bar */}
-              <div style={{ display: "flex", height: "14px", borderRadius: "var(--radius-full)", overflow: "hidden", gap: "2px", marginBottom: "1rem" }}>
-                <div style={{ width: "35%", background: activeTheme.palette.chartColors[0] }} />
-                <div style={{ width: "25%", background: activeTheme.palette.chartColors[1] }} />
-                <div style={{ width: "20%", background: activeTheme.palette.chartColors[2] }} />
-                <div style={{ width: "12%", background: activeTheme.palette.chartColors[3] }} />
-                <div style={{ width: "8%", background: activeTheme.palette.chartColors[4] }} />
-              </div>
-
-              <div style={{ display: "flex", justifyContent: "space-between", flexWrap: "wrap", gap: "0.5rem" }}>
-                {activeTheme.palette.chartColors.map((color, idx) => (
-                  <div key={idx} style={{ display: "flex", alignItems: "center", gap: "0.35rem" }}>
-                    <span style={{ width: "10px", height: "10px", borderRadius: "50%", background: color }} />
-                    <span style={{ fontSize: "0.75rem", color: activeTheme.palette.textSecondary, fontFamily: "var(--font-mono)" }}>
-                      Series {idx + 1}
+              <div style={{ display: "flex", alignItems: "flex-end", gap: "0.85rem", height: "120px", paddingTop: "0.5rem" }}>
+                {sampleBars.map((bar, idx) => (
+                  <div key={bar.label} style={{ flex: 1, display: "flex", flexDirection: "column", alignItems: "center", gap: "0.4rem", height: "100%", justifyContent: "flex-end" }}>
+                    <div
+                      style={{
+                        width: "100%",
+                        height: `${bar.pct}%`,
+                        borderRadius: "6px 6px 0 0",
+                        background: activeTheme.palette.chartColors[idx % activeTheme.palette.chartColors.length],
+                        transition: "height 250ms ease, background 250ms ease"
+                      }}
+                    />
+                    <span style={{ fontSize: "0.72rem", color: activeTheme.palette.textSecondary }}>
+                      {bar.label}
                     </span>
                   </div>
                 ))}
               </div>
-            </div>
-
-            {/* Theme Confirmation Status Box */}
-            <div
-              style={{
-                background: isConfirmed ? "rgba(16, 185, 129, 0.12)" : "rgba(245, 158, 11, 0.1)",
-                border: `1px solid ${isConfirmed ? "rgba(16, 185, 129, 0.35)" : "rgba(245, 158, 11, 0.3)"}`,
-                borderRadius: "var(--radius-md)",
-                padding: "1rem 1.25rem",
-                display: "flex",
-                justifyContent: "space-between",
-                alignItems: "center",
-                flexWrap: "wrap",
-                gap: "0.75rem"
-              }}
-            >
-              <div>
-                <span style={{ fontSize: "0.85rem", fontWeight: 700, color: isConfirmed ? "#6ee7b7" : "#fcd34d", display: "block" }}>
-                  {isConfirmed ? `✓ ${activeTheme.name} Confirmed` : "● Theme Selection Pending"}
-                </span>
-                <span style={{ fontSize: "0.8rem", color: activeTheme.palette.textSecondary }}>
-                  {isConfirmed
-                    ? "Theme styling confirmed and locked for your dashboard setup."
-                    : "Click 'Confirm This Theme' or proceed using 'Proceed to Next Stage'."}
-                </span>
-              </div>
-
-              <button
-                className={`btn ${isConfirmed ? "btn-primary" : "btn-secondary"}`}
-                onClick={handleConfirmTheme}
-                style={{ fontSize: "0.82rem", padding: "0.45rem 1rem" }}
-              >
-                {isConfirmed ? "✓ Confirmed" : "Confirm Theme"}
-              </button>
             </div>
           </div>
         </div>

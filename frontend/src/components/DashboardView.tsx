@@ -29,6 +29,8 @@ interface DashboardViewProps {
   initialConfig: DashboardConfigState;
   onBackToConfig: () => void;
   onReset: () => void;
+  isPresentationMode?: boolean;
+  onTogglePresentationMode?: () => void;
 }
 
 const DEFAULT_LAYOUT: LayoutSettings = {
@@ -47,6 +49,8 @@ export function DashboardView({
   initialConfig,
   onBackToConfig,
   onReset,
+  isPresentationMode: externalPresentationMode,
+  onTogglePresentationMode,
 }: DashboardViewProps) {
   // Current dashboard state
   const [dashboardTitle, setDashboardTitle] = useState<string>(
@@ -64,9 +68,20 @@ export function DashboardView({
   );
   const [previousLayout, setPreviousLayout] = useState<LayoutSettings | null>(null);
 
-  // Number scale & formatting state (Full, Auto K/M/B, Indian K/L/Cr, etc.)
+  // Number scale & presentation toolbar state
   const [globalNumberScale, setGlobalNumberScale] = useState<NumberScaleMode>("full");
-  const [kpiScaleOverrides, setKpiScaleOverrides] = useState<Record<string, NumberScaleMode>>({});
+  const [localPresentationMode, setLocalPresentationMode] = useState<boolean>(false);
+  const [isToolsMenuOpen, setIsToolsMenuOpen] = useState<boolean>(false);
+  const isPresenting =
+    externalPresentationMode !== undefined ? externalPresentationMode : localPresentationMode;
+  const togglePresentation = () => {
+    setIsToolsMenuOpen(false);
+    if (onTogglePresentationMode) {
+      onTogglePresentationMode();
+    } else {
+      setLocalPresentationMode((p) => !p);
+    }
+  };
 
   // Cross-filtering state
   const [activeFilters, setActiveFilters] = useState<ActiveFilter[]>([]);
@@ -936,38 +951,43 @@ ${analysisReport.methodology_and_limitations.map((m) => `• ${m}`).join("\n")}
         }}
       >
       {/* -------------------------------------------------------------------- */}
-      {/* 1. TOP HEADER & DASHBOARD IDENTITY */}
+      {/* 1. COMPACT EXECUTIVE HEADER & PRESENTATION TOOLBAR                   */}
       {/* -------------------------------------------------------------------- */}
       <div
-        className="card"
         style={{
-          padding: layout.density === "compact" ? "1rem 1.5rem" : "1.5rem 2rem",
-          marginBottom: "1.25rem",
-          background: theme.palette.cardBg,
-          borderColor: theme.palette.border,
-          boxShadow: "0 8px 24px rgba(0,0,0,0.25)",
+          display: "flex",
+          alignItems: "center",
+          justifyContent: "space-between",
+          flexWrap: "wrap",
+          gap: "1rem",
+          padding: isPresenting ? "0.75rem 0 1rem 0" : "1rem 1.35rem",
+          marginBottom: "1rem",
+          background: isPresenting ? "transparent" : theme.palette.cardBg,
+          border: isPresenting ? "none" : `1px solid ${theme.palette.border}`,
+          borderBottom: isPresenting ? `1px solid ${theme.palette.border}` : undefined,
+          borderRadius: isPresenting ? 0 : "var(--radius-md)",
+          boxShadow: isPresenting ? "none" : "0 6px 20px rgba(0,0,0,0.22)",
         }}
       >
+        {/* Left: Logo + Clean Title */}
         <div
           style={{
             display: "flex",
             alignItems: "center",
-            justifyContent:
-              layout.header_alignment === "center" ? "center" : "space-between",
-            flexDirection:
-              layout.logo_position === "center" ? "column" : "row",
-            flexWrap: "wrap",
-            gap: "1.25rem",
+            justifyContent: layout.header_alignment === "center" ? "center" : "flex-start",
+            flexDirection: layout.logo_position === "center" ? "column" : "row",
+            gap: "1rem",
+            flex: 1,
+            minWidth: "240px",
           }}
         >
-          {/* Logo on Left (default) */}
           {layout.logo_position === "left" && logo?.has_logo && logo.data_url && (
             <img
               src={logo.data_url}
               alt="Logo"
               style={{
-                maxHeight: "48px",
-                maxWidth: "160px",
+                maxHeight: "42px",
+                maxWidth: "140px",
                 objectFit: "contain",
                 background: "rgba(255,255,255,0.06)",
                 padding: "4px",
@@ -977,22 +997,16 @@ ${analysisReport.methodology_and_limitations.map((m) => `• ${m}`).join("\n")}
             />
           )}
 
-          {/* Title and Metadata */}
-          <div
-            style={{
-              textAlign: layout.header_alignment === "center" ? "center" : "left",
-              flex: 1,
-            }}
-          >
+          <div style={{ textAlign: layout.header_alignment === "center" ? "center" : "left" }}>
             <h1
               style={{
                 margin: 0,
                 fontSize:
                   layout.heading_size === "extra_large"
-                    ? "2.3rem"
+                    ? "2rem"
                     : layout.heading_size === "large"
-                    ? "1.85rem"
-                    : "1.45rem",
+                    ? "1.6rem"
+                    : "1.35rem",
                 fontWeight: 800,
                 letterSpacing: "-0.025em",
                 lineHeight: 1.2,
@@ -1001,16 +1015,20 @@ ${analysisReport.methodology_and_limitations.map((m) => `• ${m}`).join("\n")}
             >
               {dashboardTitle}
             </h1>
+            <div style={{ fontSize: "0.78rem", color: theme.palette.textSecondary, marginTop: "0.2rem" }}>
+              {activeFilters.length > 0
+                ? `Showing ${filteredRecords.toLocaleString()} of ${totalRecords.toLocaleString()} records (${filterPercentage}%)`
+                : `${totalRecords.toLocaleString()} total records`}
+            </div>
           </div>
 
-          {/* Logo on Right */}
           {layout.logo_position === "right" && logo?.has_logo && logo.data_url && (
             <img
               src={logo.data_url}
               alt="Logo"
               style={{
-                maxHeight: "48px",
-                maxWidth: "160px",
+                maxHeight: "42px",
+                maxWidth: "140px",
                 objectFit: "contain",
                 background: "rgba(255,255,255,0.06)",
                 padding: "4px",
@@ -1019,80 +1037,272 @@ ${analysisReport.methodology_and_limitations.map((m) => `• ${m}`).join("\n")}
               }}
             />
           )}
-
         </div>
 
-        {/* Save Confirmation Toast Banner */}
-        {saveToast && (
-          <div
-            style={{
-              padding: "0.6rem 1rem",
-              background: "rgba(16, 185, 129, 0.15)",
-              border: "1px solid rgba(16, 185, 129, 0.4)",
-              color: "var(--accent-emerald)",
-              borderRadius: "var(--radius-sm)",
-              marginTop: "0.75rem",
-              fontSize: "0.85rem",
-              display: "flex",
-              alignItems: "center",
-              justifyContent: "space-between",
-            }}
-          >
-            <span>{saveToast}</span>
+        {/* Right: Sleek Action Toolbar (hidden when presenting except tiny Exit button) */}
+        <div className="no-print" style={{ display: "flex", alignItems: "center", gap: "0.5rem", flexWrap: "wrap", position: "relative" }}>
+          {!isPresenting ? (
+            <>
+              {/* Compact Scale Selector (replaces giant 7-button bar) */}
+              <div style={{ display: "flex", alignItems: "center", gap: "0.35rem" }}>
+                <label style={{ fontSize: "0.75rem", color: theme.palette.textSecondary }}>
+                  Scale:
+                </label>
+                <select
+                  value={globalNumberScale}
+                  onChange={(e) => setGlobalNumberScale(e.target.value as NumberScaleMode)}
+                  style={{
+                    padding: "0.32rem 0.5rem",
+                    fontSize: "0.78rem",
+                    background: "var(--bg-input)",
+                    border: `1px solid ${theme.palette.border}`,
+                    color: "var(--text-primary)",
+                    borderRadius: "var(--radius-sm)",
+                    cursor: "pointer",
+                  }}
+                >
+                  <option value="full">Exact</option>
+                  <option value="auto">Auto (K/M/B)</option>
+                  <option value="indian">Indian (K/L/Cr)</option>
+                  <option value="thousands">Thousands (K)</option>
+                  <option value="lakhs">Lakhs (L)</option>
+                  <option value="crores">Crores (Cr)</option>
+                  <option value="millions">Millions (M)</option>
+                </select>
+              </div>
+
+              <button
+                id="ai-dashboard-editor-btn"
+                type="button"
+                className="btn btn-secondary"
+                onClick={() => setIsAiEditorOpen(true)}
+                style={{ fontSize: "0.78rem", padding: "0.36rem 0.7rem" }}
+              >
+                ✨ AI Edit
+              </button>
+
+              <button
+                id="generate-analysis-story-btn"
+                type="button"
+                className="btn btn-secondary"
+                onClick={handleOpenReportModal}
+                style={{ fontSize: "0.78rem", padding: "0.36rem 0.7rem" }}
+              >
+                📑 Report
+              </button>
+
+              {/* Compact More Tools Popover */}
+              <div style={{ position: "relative" }}>
+                <button
+                  type="button"
+                  className="btn btn-secondary"
+                  onClick={() => setIsToolsMenuOpen((o) => !o)}
+                  style={{ fontSize: "0.78rem", padding: "0.36rem 0.7rem" }}
+                >
+                  ⚙ More ▾
+                </button>
+                {isToolsMenuOpen && (
+                  <div
+                    style={{
+                      position: "absolute",
+                      right: 0,
+                      top: "calc(100% + 6px)",
+                      minWidth: "190px",
+                      background: theme.palette.cardBg,
+                      border: `1px solid ${theme.palette.border}`,
+                      borderRadius: "var(--radius-sm)",
+                      boxShadow: "0 12px 32px rgba(0,0,0,0.45)",
+                      padding: "0.35rem",
+                      zIndex: 100,
+                      display: "flex",
+                      flexDirection: "column",
+                      gap: "0.2rem",
+                    }}
+                  >
+                    <button
+                      id="edit-dashboard-btn"
+                      type="button"
+                      onClick={() => {
+                        setIsToolsMenuOpen(false);
+                        setIsEditDashboardOpen(true);
+                      }}
+                      style={{
+                        textAlign: "left",
+                        padding: "0.45rem 0.65rem",
+                        background: "transparent",
+                        border: "none",
+                        color: theme.palette.textPrimary,
+                        fontSize: "0.8rem",
+                        borderRadius: "4px",
+                        cursor: "pointer",
+                      }}
+                    >
+                      ⚡ Edit KPIs & Charts
+                    </button>
+                    <button
+                      id="print-dashboard-btn"
+                      type="button"
+                      onClick={() => {
+                        setIsToolsMenuOpen(false);
+                        handlePrintDashboard();
+                      }}
+                      style={{
+                        textAlign: "left",
+                        padding: "0.45rem 0.65rem",
+                        background: "transparent",
+                        border: "none",
+                        color: theme.palette.textPrimary,
+                        fontSize: "0.8rem",
+                        borderRadius: "4px",
+                        cursor: "pointer",
+                      }}
+                    >
+                      🖨️ Print / Export PDF
+                    </button>
+                    <button
+                      id="save-project-btn"
+                      type="button"
+                      onClick={() => {
+                        setIsToolsMenuOpen(false);
+                        handleSaveProject();
+                      }}
+                      disabled={isSavingProject}
+                      style={{
+                        textAlign: "left",
+                        padding: "0.45rem 0.65rem",
+                        background: "transparent",
+                        border: "none",
+                        color: "var(--accent-emerald)",
+                        fontSize: "0.8rem",
+                        borderRadius: "4px",
+                        cursor: "pointer",
+                      }}
+                    >
+                      {isSavingProject ? "Saving..." : "💾 Save Project"}
+                    </button>
+                    <button
+                      type="button"
+                      onClick={() => {
+                        setIsToolsMenuOpen(false);
+                        onBackToConfig();
+                      }}
+                      style={{
+                        textAlign: "left",
+                        padding: "0.45rem 0.65rem",
+                        background: "transparent",
+                        border: "none",
+                        color: theme.palette.textSecondary,
+                        fontSize: "0.8rem",
+                        borderRadius: "4px",
+                        cursor: "pointer",
+                      }}
+                    >
+                      🔧 Back to Setup
+                    </button>
+                    <button
+                      type="button"
+                      onClick={() => {
+                        setIsToolsMenuOpen(false);
+                        onReset();
+                      }}
+                      style={{
+                        textAlign: "left",
+                        padding: "0.45rem 0.65rem",
+                        background: "transparent",
+                        border: "none",
+                        color: "var(--accent-rose)",
+                        fontSize: "0.8rem",
+                        borderRadius: "4px",
+                        cursor: "pointer",
+                      }}
+                    >
+                      ↺ New Session
+                    </button>
+                  </div>
+                )}
+              </div>
+
+              <button
+                type="button"
+                className="btn btn-primary"
+                onClick={togglePresentation}
+                style={{
+                  fontSize: "0.8rem",
+                  padding: "0.38rem 0.85rem",
+                  background: theme.palette.primary,
+                  fontWeight: 700,
+                }}
+                title="Hide toolbars for meetings and presentations"
+              >
+                ⛶ Present
+              </button>
+            </>
+          ) : (
             <button
-              onClick={() => setSaveToast(null)}
+              type="button"
+              className="btn btn-secondary"
+              onClick={togglePresentation}
               style={{
-                background: "none",
-                border: "none",
-                color: "var(--accent-emerald)",
-                cursor: "pointer",
-                fontSize: "1rem",
+                fontSize: "0.75rem",
+                padding: "0.28rem 0.65rem",
+                opacity: 0.8,
               }}
             >
-              ✕
+              ✕ Exit Present
             </button>
-          </div>
-        )}
+          )}
+        </div>
       </div>
 
+      {/* Save Confirmation Toast Banner */}
+      {saveToast && (
+        <div
+          className="no-print"
+          style={{
+            padding: "0.55rem 1rem",
+            background: "rgba(16, 185, 129, 0.15)",
+            border: "1px solid rgba(16, 185, 129, 0.4)",
+            color: "var(--accent-emerald)",
+            borderRadius: "var(--radius-sm)",
+            marginBottom: "1rem",
+            fontSize: "0.84rem",
+            display: "flex",
+            alignItems: "center",
+            justifyContent: "space-between",
+          }}
+        >
+          <span>{saveToast}</span>
+          <button
+            onClick={() => setSaveToast(null)}
+            style={{ background: "none", border: "none", color: "var(--accent-emerald)", cursor: "pointer", fontSize: "1rem" }}
+          >
+            ✕
+          </button>
+        </div>
+      )}
+
       {/* -------------------------------------------------------------------- */}
-      {/* 2. SHARED SLICERS & FILTER STATE BAR */}
+      {/* 2. SLIM INTEGRATED FILTER STRIP                                      */}
       {/* -------------------------------------------------------------------- */}
       {slicers.length > 0 && (
         <div
-          className="card"
           style={{
-            padding: "0.85rem 1.25rem",
-            marginBottom: "1.25rem",
-            background: "rgba(0,0,0,0.35)",
-            borderColor: theme.palette.border,
+            padding: "0.55rem 1rem",
+            marginBottom: "1.1rem",
+            background: "rgba(255,255,255,0.03)",
+            border: `1px solid ${theme.palette.border}`,
+            borderRadius: "var(--radius-md)",
             display: "flex",
             alignItems: "center",
             justifyContent: "space-between",
             flexWrap: "wrap",
-            gap: "0.85rem",
+            gap: "0.65rem",
           }}
         >
-          <div
-            style={{
-              display: "flex",
-              alignItems: "center",
-              gap: "0.75rem",
-              flexWrap: "wrap",
-            }}
-          >
-            <div
-              style={{
-                display: "flex",
-                alignItems: "center",
-                gap: "0.4rem",
-                fontSize: "0.85rem",
-                fontWeight: 600,
-                color: theme.palette.textSecondary,
-              }}
-            >
-              <span>🔍 Filters:</span>
-            </div>
+          <div style={{ display: "flex", alignItems: "center", gap: "0.6rem", flexWrap: "wrap" }}>
+            <span style={{ fontSize: "0.78rem", fontWeight: 600, color: theme.palette.textSecondary }}>
+              Filters:
+            </span>
 
             {slicers.map((s) => {
               const activeF = activeFilters.find((f) => f.column === s.column);
@@ -1105,10 +1315,10 @@ ${analysisReport.methodology_and_limitations.map((m) => `• ${m}`).join("\n")}
                     style={{
                       display: "inline-flex",
                       alignItems: "center",
-                      gap: "0.35rem",
-                      padding: "0.25rem 0.6rem",
+                      gap: "0.3rem",
+                      padding: "0.2rem 0.5rem",
                       borderRadius: "var(--radius-sm)",
-                      background: "rgba(255, 255, 255, 0.04)",
+                      background: "rgba(255, 255, 255, 0.03)",
                       border: `1px solid ${theme.palette.border}`,
                       fontSize: "0.75rem",
                       flexWrap: "wrap",
@@ -1119,13 +1329,13 @@ ${analysisReport.methodology_and_limitations.map((m) => `• ${m}`).join("\n")}
                       type="button"
                       onClick={() => handleClearFilter(s.column)}
                       style={{
-                        padding: "0.15rem 0.45rem",
+                        padding: "0.12rem 0.45rem",
                         borderRadius: "9999px",
-                        fontSize: "0.75rem",
+                        fontSize: "0.73rem",
                         fontWeight: 600,
                         border: "none",
                         cursor: "pointer",
-                        background: !activeF ? theme.palette.primary : "rgba(255,255,255,0.08)",
+                        background: !activeF ? theme.palette.primary : "rgba(255,255,255,0.07)",
                         color: !activeF ? "#FFFFFF" : theme.palette.textSecondary,
                       }}
                     >
@@ -1139,15 +1349,14 @@ ${analysisReport.methodology_and_limitations.map((m) => `• ${m}`).join("\n")}
                           type="button"
                           onClick={() => handleToggleFilter(s.column, val)}
                           style={{
-                            padding: "0.15rem 0.45rem",
+                            padding: "0.12rem 0.45rem",
                             borderRadius: "9999px",
-                            fontSize: "0.75rem",
+                            fontSize: "0.73rem",
                             fontWeight: isSel ? 700 : 500,
                             border: "none",
                             cursor: "pointer",
-                            background: isSel ? theme.palette.primary : "rgba(255,255,255,0.08)",
+                            background: isSel ? theme.palette.primary : "rgba(255,255,255,0.07)",
                             color: isSel ? "#FFFFFF" : theme.palette.textPrimary,
-                            boxShadow: isSel ? "0 1px 4px rgba(99,102,241,0.4)" : "none",
                           }}
                         >
                           {val}
@@ -1164,16 +1373,12 @@ ${analysisReport.methodology_and_limitations.map((m) => `• ${m}`).join("\n")}
                   style={{
                     display: "inline-flex",
                     alignItems: "center",
-                    gap: "0.4rem",
-                    padding: "0.25rem 0.65rem",
+                    gap: "0.35rem",
+                    padding: "0.2rem 0.55rem",
                     borderRadius: "var(--radius-sm)",
-                    background: activeF
-                      ? "rgba(99, 102, 241, 0.25)"
-                      : "rgba(255, 255, 255, 0.05)",
-                    border: activeF
-                      ? "1px solid var(--accent-indigo)"
-                      : `1px solid ${theme.palette.border}`,
-                    fontSize: "0.8rem",
+                    background: activeF ? "rgba(99, 102, 241, 0.2)" : "rgba(255, 255, 255, 0.04)",
+                    border: activeF ? `1px solid ${theme.palette.primary}` : `1px solid ${theme.palette.border}`,
+                    fontSize: "0.78rem",
                   }}
                 >
                   <span style={{ color: theme.palette.textSecondary, fontWeight: 500 }}>{s.column}:</span>
@@ -1192,9 +1397,8 @@ ${analysisReport.methodology_and_limitations.map((m) => `• ${m}`).join("\n")}
                       border: "none",
                       color: activeF ? "#FFFFFF" : theme.palette.textPrimary,
                       fontWeight: 600,
-                      fontSize: "0.8rem",
+                      fontSize: "0.78rem",
                       cursor: "pointer",
-                      padding: "0.1rem 0.2rem",
                       outline: "none",
                     }}
                   >
@@ -1207,60 +1411,26 @@ ${analysisReport.methodology_and_limitations.map((m) => `• ${m}`).join("\n")}
                       </option>
                     ))}
                   </select>
-                  {activeF && (
-                    <button
-                      onClick={() => handleClearFilter(s.column)}
-                      style={{
-                        background: "none",
-                        border: "none",
-                        color: "var(--accent-rose)",
-                        cursor: "pointer",
-                        padding: 0,
-                        marginLeft: "0.2rem",
-                        fontSize: "0.95rem",
-                      }}
-                      title="Clear this filter"
-                    >
-                      ×
-                    </button>
-                  )}
                 </div>
               );
             })}
           </div>
 
-          {/* Active Filter Metrics Reconciliation Info */}
-          <div style={{ display: "flex", alignItems: "center", gap: "0.75rem" }}>
-            {activeFilters.length > 0 ? (
-              <>
-                <span
-                  style={{
-                    fontSize: "0.8rem",
-                    color: "var(--accent-emerald)",
-                    fontFamily: "var(--font-mono)",
-                  }}
-                >
-                  {isFiltering ? "Filtering..." : `Showing ${filteredRecords.toLocaleString()} of ${totalRecords.toLocaleString()} (${filterPercentage}%)`}
-                </span>
-                <button
-                  id="reset-all-filters-btn"
-                  className="btn btn-secondary"
-                  onClick={handleResetAllFilters}
-                  style={{
-                    fontSize: "0.75rem",
-                    padding: "0.25rem 0.6rem",
-                    color: "var(--accent-rose)",
-                  }}
-                >
-                  Reset All Filters
-                </button>
-              </>
-            ) : (
-              <span style={{ fontSize: "0.8rem", color: theme.palette.textSecondary }}>
-                {isFiltering ? "Filtering..." : `Unfiltered Baseline (${totalRecords.toLocaleString()} records)`}
+          {activeFilters.length > 0 && (
+            <div style={{ display: "flex", alignItems: "center", gap: "0.6rem" }}>
+              <span style={{ fontSize: "0.76rem", color: "var(--accent-emerald)", fontWeight: 600 }}>
+                {isFiltering ? "Updating..." : `${filteredRecords.toLocaleString()} / ${totalRecords.toLocaleString()}`}
               </span>
-            )}
-          </div>
+              <button
+                id="reset-all-filters-btn"
+                className="btn btn-secondary"
+                onClick={handleResetAllFilters}
+                style={{ fontSize: "0.74rem", padding: "0.2rem 0.55rem", color: "var(--accent-rose)" }}
+              >
+                Reset
+              </button>
+            </div>
+          )}
         </div>
       )}
 
@@ -1269,295 +1439,112 @@ ${analysisReport.methodology_and_limitations.map((m) => `• ${m}`).join("\n")}
         <div
           className="card"
           style={{
-            padding: "1.5rem",
-            marginBottom: "1.5rem",
+            padding: "1.25rem",
+            marginBottom: "1.25rem",
             textAlign: "center",
             background: "rgba(244, 63, 94, 0.12)",
             borderColor: "rgba(244, 63, 94, 0.4)",
           }}
         >
-          <h4 style={{ margin: 0, color: "var(--accent-rose)", fontSize: "1.1rem" }}>
-            No Data Matches Active Filter Intersection
+          <h4 style={{ margin: 0, color: "var(--accent-rose)", fontSize: "1rem" }}>
+            No matching data for selected filters
           </h4>
-          <p
-            style={{
-              fontSize: "0.85rem",
-              color: theme.palette.textSecondary,
-              margin: "0.5rem 0 1rem 0",
-            }}
-          >
-            The selected combination of filters ({filterSummaries.join(" AND ")}) yielded 0
-            records.
+          <p style={{ fontSize: "0.82rem", color: theme.palette.textSecondary, margin: "0.4rem 0 0.85rem 0" }}>
+            {filterSummaries.join(" & ")} matched 0 records.
           </p>
           <button className="btn btn-primary" onClick={handleResetAllFilters}>
-            Clear All Filters & Restore Baseline
+            Reset Filters
           </button>
         </div>
       )}
 
       {/* -------------------------------------------------------------------- */}
-      {/* 2.5 NUMBER SCALE & DISPLAY FORMAT SELECTOR BAR */}
-      {/* -------------------------------------------------------------------- */}
-      <div
-        className="card"
-        style={{
-          padding: "0.65rem 1.25rem",
-          marginBottom: "1.25rem",
-          background: "rgba(0,0,0,0.28)",
-          borderColor: theme.palette.border,
-          display: "flex",
-          alignItems: "center",
-          justifyContent: "space-between",
-          flexWrap: "wrap",
-          gap: "0.75rem",
-          borderRadius: "var(--radius-md)",
-        }}
-      >
-        <div style={{ display: "flex", alignItems: "center", gap: "0.55rem" }}>
-          <span style={{ fontSize: "1rem" }}>🔢</span>
-          <div>
-            <span
-              style={{
-                fontSize: "0.82rem",
-                fontWeight: 700,
-                color: theme.palette.textSecondary,
-                textTransform: "uppercase",
-                letterSpacing: "0.04em",
-              }}
-            >
-              Number Scale & Display Format:
-            </span>
-            <span
-              style={{
-                display: "block",
-                fontSize: "0.72rem",
-                color: theme.palette.textSecondary,
-                opacity: 0.8,
-              }}
-            >
-              Applies to all KPI cards and visual charts
-            </span>
-          </div>
-        </div>
-
-        <div style={{ display: "flex", alignItems: "center", gap: "0.35rem", flexWrap: "wrap" }}>
-          {[
-            { id: "full", label: "Full (Exact)", hint: "Exact digits: e.g. $33,440,000, 1,401" },
-            { id: "auto", label: "Auto (K, M, B)", hint: "Smart International: K (Thousands), M (Millions), B (Billions)" },
-            { id: "indian", label: "Indian (K, L, Cr)", hint: "Indian numbering: K (Thousands), L (Lakhs), Cr (Crores)" },
-            { id: "thousands", label: "Thousands (K)", hint: "Express large figures in Thousands (K)" },
-            { id: "lakhs", label: "Lakhs (L)", hint: "Express in Lakhs (1 Lakh = 100,000)" },
-            { id: "crores", label: "Crores (Cr)", hint: "Express in Crores (1 Crore = 10,000,000)" },
-            { id: "millions", label: "Millions (M)", hint: "Express in Millions (1 Million = 1,000,000)" },
-          ].map((mode) => {
-            const isActive = globalNumberScale === mode.id;
-            return (
-              <button
-                key={mode.id}
-                id={`scale-btn-${mode.id}`}
-                onClick={() => setGlobalNumberScale(mode.id as NumberScaleMode)}
-                title={mode.hint}
-                style={{
-                  padding: "0.3rem 0.65rem",
-                  fontSize: "0.78rem",
-                  fontWeight: isActive ? 700 : 500,
-                  borderRadius: "var(--radius-sm)",
-                  border: isActive
-                    ? "1px solid var(--accent-indigo)"
-                    : `1px solid ${theme.palette.border}`,
-                  background: isActive ? "rgba(99, 102, 241, 0.25)" : "rgba(255, 255, 255, 0.05)",
-                  color: isActive ? "var(--accent-indigo)" : theme.palette.textSecondary,
-                  cursor: "pointer",
-                  transition: "all 0.15s ease",
-                }}
-              >
-                {mode.label}
-              </button>
-            );
-          })}
-        </div>
-      </div>
-
-      {/* -------------------------------------------------------------------- */}
-      {/* 3. DYNAMIC KPI CARDS GRID */}
+      {/* 3. HERO EXECUTIVE KPI CARDS                                          */}
       {/* -------------------------------------------------------------------- */}
       {kpiSlots.length > 0 && (
         <div
           style={{
             display: "grid",
             gridTemplateColumns: `repeat(${layout.kpi_columns || (kpiSlots.length <= 3 ? kpiSlots.length : Math.min(kpiSlots.length, 4))}, 1fr)`,
-            gap: layout.density === "compact" ? "0.85rem" : "1.25rem",
-            marginBottom: "1.5rem",
+            gap: layout.density === "compact" ? "0.85rem" : "1.1rem",
+            marginBottom: "1.25rem",
           }}
         >
-        {kpiSlots.map((kpi) => {
-          const valRes = kpi.validated_result;
-          const displayVal = valRes?.formatted_display || "Pending";
-          const formula = kpi.chosen_formula || kpi.recommended_formula || "count";
+          {kpiSlots.map((kpi, kIdx) => {
+            const valRes = kpi.validated_result;
+            const displayVal = valRes?.formatted_display || "—";
+            const rawVal =
+              valRes?.raw_value !== undefined
+                ? Number(valRes.raw_value)
+                : extractRawNumber(displayVal);
+            const prefix = detectCurrencyPrefix(kpi.units, displayVal);
+            const isPercentage = isPercentageMetric(kpi.units, displayVal);
+            const suffix = detectUnitSuffix(kpi.units);
 
-          const kpiScale = kpiScaleOverrides[kpi.id] || globalNumberScale;
-          const rawVal =
-            valRes?.raw_value !== undefined
-              ? Number(valRes.raw_value)
-              : extractRawNumber(displayVal);
-          const prefix = detectCurrencyPrefix(kpi.units, displayVal);
-          const isPercentage = isPercentageMetric(kpi.units, displayVal);
-          const suffix = detectUnitSuffix(kpi.units);
+            const formattedDisplay = formatValueWithScale(rawVal, globalNumberScale, {
+              prefix,
+              suffix,
+              isPercentage,
+              precision: kpi.precision,
+            });
 
-          const formattedDisplay = formatValueWithScale(rawVal, kpiScale, {
-            prefix,
-            suffix,
-            isPercentage,
-            precision: kpi.precision,
-          });
+            const accentPalette = [theme.palette.primary, theme.palette.secondary, theme.palette.accent];
+            const topAccent = accentPalette[kIdx % accentPalette.length];
 
-          const handleCycleCardScale = (e: React.MouseEvent) => {
-            e.stopPropagation();
-            const cycleOrder: NumberScaleMode[] = [
-              "full",
-              "auto",
-              "indian",
-              "thousands",
-              "lakhs",
-              "crores",
-              "millions",
-            ];
-            const currIdx = cycleOrder.indexOf(kpiScale);
-            const nextMode = cycleOrder[(currIdx + 1) % cycleOrder.length];
-            setKpiScaleOverrides((prev) => ({ ...prev, [kpi.id]: nextMode }));
-          };
-
-          return (
-            <div
-              key={kpi.id}
-              className="card"
-              style={{
-                padding: layout.density === "compact" ? "1rem 1.25rem" : "1.35rem 1.5rem",
-                background: theme.palette.cardBg,
-                borderColor:
-                  activeFilters.length > 0 ? "rgba(99, 102, 241, 0.35)" : theme.palette.border,
-                borderRadius: "var(--radius-md)",
-                boxShadow: "0 4px 16px rgba(0,0,0,0.18)",
-                position: "relative",
-                overflow: "hidden",
-                transition: "all 0.2s ease",
-              }}
-            >
-              {activeFilters.length > 0 && (
-                <div
-                  style={{
-                    position: "absolute",
-                    top: 0,
-                    left: 0,
-                    right: 0,
-                    height: "3px",
-                    background: "var(--accent-indigo)",
-                  }}
-                />
-              )}
-
+            return (
               <div
+                key={kpi.id}
+                className="card"
                 style={{
-                  display: "flex",
-                  alignItems: "center",
-                  justifyContent: "space-between",
-                  marginBottom: "0.4rem",
+                  padding: layout.density === "compact" ? "0.95rem 1.15rem" : "1.15rem 1.35rem",
+                  background: theme.palette.cardBg,
+                  borderColor: theme.palette.border,
+                  borderTop: `3px solid ${topAccent}`,
+                  borderRadius: "var(--radius-md)",
+                  boxShadow: "0 4px 16px rgba(0,0,0,0.16)",
                 }}
               >
-                <span
+                <div
                   style={{
-                    fontSize: "0.88rem",
+                    fontSize: "0.82rem",
                     fontWeight: 700,
                     color: theme.palette.textSecondary,
                     textTransform: "uppercase",
                     letterSpacing: "0.04em",
+                    marginBottom: "0.35rem",
                   }}
                 >
                   {kpi.kpi_name}
-                </span>
-
-                <div style={{ display: "flex", alignItems: "center", gap: "0.4rem" }}>
-                  <button
-                    onClick={handleCycleCardScale}
-                    title={`Click to cycle scale format for this KPI (Current: ${kpiScale})`}
-                    style={{
-                      fontSize: "0.72rem",
-                      background: "rgba(99, 102, 241, 0.15)",
-                      color: "var(--accent-indigo, #818cf8)",
-                      border: "1px solid rgba(99, 102, 241, 0.35)",
-                      borderRadius: "4px",
-                      padding: "2px 7px",
-                      cursor: "pointer",
-                      fontWeight: 700,
-                      textTransform: "uppercase",
-                    }}
-                  >
-                    {kpiScale === "full"
-                      ? "123"
-                      : kpiScale === "indian"
-                      ? "Cr/L"
-                      : kpiScale === "auto"
-                      ? "K/M"
-                      : kpiScale === "thousands"
-                      ? "K"
-                      : kpiScale === "lakhs"
-                      ? "L"
-                      : kpiScale === "crores"
-                      ? "Cr"
-                      : "M"}
-                  </button>
-                  <span
-                    className="badge"
-                    style={{
-                      fontSize: "0.72rem",
-                      background: "rgba(255, 255, 255, 0.08)",
-                      color: theme.palette.textSecondary,
-                      padding: "2px 7px",
-                      borderRadius: "4px",
-                    }}
-                  >
-                    {formula}
-                  </span>
                 </div>
-              </div>
 
-              <div
-                style={{
-                  fontSize: layout.density === "compact" ? "1.9rem" : "2.35rem",
-                  fontWeight: 800,
-                  fontFamily: "var(--font-mono)",
-                  letterSpacing: "-0.03em",
-                  color: theme.palette.textPrimary,
-                  margin: "0.25rem 0",
-                  lineHeight: 1.15,
-                }}
-              >
-                {formattedDisplay}
-              </div>
+                <div
+                  style={{
+                    fontSize: layout.density === "compact" ? "1.85rem" : "2.25rem",
+                    fontWeight: 800,
+                    fontFamily: "var(--font-mono)",
+                    letterSpacing: "-0.03em",
+                    color: theme.palette.textPrimary,
+                    lineHeight: 1.15,
+                  }}
+                >
+                  {formattedDisplay}
+                </div>
 
-              <div
-                style={{
-                  fontSize: "0.82rem",
-                  color: theme.palette.textSecondary,
-                  marginTop: "0.4rem",
-                  display: "flex",
-                  alignItems: "center",
-                  justifyContent: "space-between",
-                }}
-              >
-                <span>{valRes?.grain_note || "Dataset verified grain"}</span>
-                {activeFilters.length > 0 && (
-                  <span style={{ color: "var(--accent-indigo, #818cf8)", fontWeight: 700 }}>● Reconciled</span>
-                )}
+                {(valRes?.matched_rows !== undefined && valRes?.total_dataset_rows !== undefined) || activeFilters.length > 0 ? (
+                  <div style={{ fontSize: "0.75rem", color: theme.palette.textSecondary, marginTop: "0.35rem" }}>
+                    {activeFilters.length > 0
+                      ? "Filtered view"
+                      : `${valRes?.matched_rows?.toLocaleString()} of ${valRes?.total_dataset_rows?.toLocaleString()} records`}
+                  </div>
+                ) : null}
               </div>
-            </div>
-          );
-        })}
-      </div>
+            );
+          })}
+        </div>
       )}
 
       {/* -------------------------------------------------------------------- */}
-      {/* 4. DYNAMIC INTERACTIVE CHARTS GRID */}
+      {/* 4. BALANCED EXECUTIVE CHARTS GRID                                    */}
       {/* -------------------------------------------------------------------- */}
       <div
         style={{
@@ -1568,23 +1555,28 @@ ${analysisReport.methodology_and_limitations.map((m) => `• ${m}`).join("\n")}
               : chartSlots.length === 2
               ? "repeat(2, 1fr)"
               : `repeat(${layout.chart_columns || 2}, 1fr)`,
-          gap: layout.density === "compact" ? "1rem" : "1.5rem",
-          marginBottom: "2rem",
+          gap: layout.density === "compact" ? "1rem" : "1.25rem",
         }}
       >
-        {chartSlots.map((chart) => {
-          const chartType = (chart.chosen_type || chart.recommended_type || "bar").toUpperCase();
+        {chartSlots.map((chart, cIdx) => {
+          const colsCount = layout.chart_columns || 2;
+          const shouldSpanFull =
+            colsCount === 2 &&
+            chartSlots.length >= 3 &&
+            chartSlots.length % 2 === 1 &&
+            cIdx === 0;
 
           return (
             <div
               key={chart.id}
               className="card"
               style={{
-                padding: layout.density === "compact" ? "1.25rem" : "1.5rem",
+                padding: layout.density === "compact" ? "1.1rem" : "1.35rem",
                 background: theme.palette.cardBg,
                 borderColor: theme.palette.border,
                 borderRadius: "var(--radius-lg)",
-                boxShadow: "0 6px 20px rgba(0,0,0,0.2)",
+                boxShadow: "0 6px 20px rgba(0,0,0,0.18)",
+                gridColumn: shouldSpanFull ? "span 2" : undefined,
               }}
             >
               <div
@@ -1592,65 +1584,41 @@ ${analysisReport.methodology_and_limitations.map((m) => `• ${m}`).join("\n")}
                   display: "flex",
                   alignItems: "center",
                   justifyContent: "space-between",
-                  marginBottom: "1rem",
+                  marginBottom: "0.85rem",
+                  gap: "0.5rem",
                 }}
               >
-                <div>
-                  <h3 style={{ margin: 0, fontSize: "1.15rem", fontWeight: 700, letterSpacing: "-0.01em", color: theme.palette.textPrimary }}>
-                    {chart.title}
-                  </h3>
-                  <span style={{ fontSize: "0.82rem", color: theme.palette.textSecondary, marginTop: "2px", display: "inline-block" }}>
-                    Dimension: {chart.selected_fields.join(", ") || "Selected fields"} • {chartType}
-                  </span>
-                </div>
-                <div style={{ display: "flex", alignItems: "center", gap: "8px" }}>
+                <h3 style={{ margin: 0, fontSize: "1.08rem", fontWeight: 700, letterSpacing: "-0.01em", color: theme.palette.textPrimary }}>
+                  {chart.title}
+                </h3>
+
+                {!isPresenting && (
                   <button
                     type="button"
+                    className="no-print"
                     onClick={(e) => {
                       e.stopPropagation();
                       handleOpenChartExplorer(chart);
                     }}
                     style={{
-                      display: "flex",
+                      display: "inline-flex",
                       alignItems: "center",
-                      gap: "6px",
-                      fontSize: "0.80rem",
-                      fontWeight: 700,
-                      padding: "5px 12px",
-                      borderRadius: "7px",
-                      background: "rgba(99, 102, 241, 0.16)",
-                      border: "1px solid rgba(99, 102, 241, 0.4)",
-                      color: "#a5b4fc",
+                      gap: "4px",
+                      fontSize: "0.74rem",
+                      fontWeight: 600,
+                      padding: "4px 10px",
+                      borderRadius: "6px",
+                      background: "rgba(255, 255, 255, 0.05)",
+                      border: `1px solid ${theme.palette.border}`,
+                      color: theme.palette.textSecondary,
                       cursor: "pointer",
-                      transition: "all 0.15s ease",
-                      boxShadow: "0 2px 8px rgba(99, 102, 241, 0.15)",
                     }}
-                    onMouseEnter={(e) => {
-                      e.currentTarget.style.background = "rgba(99, 102, 241, 0.32)";
-                      e.currentTarget.style.color = "#ffffff";
-                    }}
-                    onMouseLeave={(e) => {
-                      e.currentTarget.style.background = "rgba(99, 102, 241, 0.16)";
-                      e.currentTarget.style.color = "#a5b4fc";
-                    }}
-                    title="Open 3D View, Chart Story & Hidden Insights"
+                    title="Open 3D View & Insights"
                   >
                     <span>🧊</span>
-                    <span>3D View</span>
+                    <span>3D</span>
                   </button>
-                  <span
-                    className="badge"
-                    style={{
-                      fontSize: "0.74rem",
-                      background: "rgba(99, 102, 241, 0.12)",
-                      color: "var(--accent-indigo, #818cf8)",
-                      padding: "3px 8px",
-                      borderRadius: "4px",
-                    }}
-                  >
-                    ⚡ Power BI Cross-Filter
-                  </span>
-                </div>
+                )}
               </div>
 
               {/* Chart SVG Rendering */}
@@ -1658,204 +1626,6 @@ ${analysisReport.methodology_and_limitations.map((m) => `• ${m}`).join("\n")}
             </div>
           );
         })}
-      </div>
-
-      {/* -------------------------------------------------------------------- */}
-      {/* 5. DASHBOARD ACTION FOOTER / COMMAND BAR */}
-      {/* -------------------------------------------------------------------- */}
-      <div
-        id="dashboard-footer-actions"
-        className="card"
-        style={{
-          marginTop: "2.5rem",
-          padding: "1.25rem 2rem",
-          background: theme.palette.cardBg,
-          borderColor: theme.palette.border,
-          borderRadius: "var(--radius-lg)",
-          boxShadow: "0 8px 32px rgba(0,0,0,0.25)",
-          display: "flex",
-          flexDirection: "column",
-          gap: "1rem",
-        }}
-      >
-        <div
-          style={{
-            display: "flex",
-            alignItems: "center",
-            justifyContent: "space-between",
-            flexWrap: "wrap",
-            gap: "0.75rem",
-            borderBottom: `1px solid ${theme.palette.border}`,
-            paddingBottom: "0.85rem",
-          }}
-        >
-          <div style={{ display: "flex", alignItems: "center", gap: "0.6rem" }}>
-            <span style={{ fontSize: "1.2rem" }}>🎛️</span>
-            <div>
-              <h4 style={{ margin: 0, fontSize: "1rem", fontWeight: 700, color: theme.palette.textPrimary }}>
-                Dashboard Controls & Operations
-              </h4>
-              <span style={{ fontSize: "0.78rem", color: theme.palette.textSecondary }}>
-                Export executive reports, customize with AI, modify components, or save project state
-              </span>
-            </div>
-          </div>
-          {saveToast && (
-            <div
-              style={{
-                padding: "0.4rem 0.85rem",
-                background: "rgba(16, 185, 129, 0.15)",
-                border: "1px solid rgba(16, 185, 129, 0.4)",
-                color: "var(--accent-emerald)",
-                borderRadius: "var(--radius-sm)",
-                fontSize: "0.82rem",
-                fontWeight: 600,
-              }}
-            >
-              {saveToast}
-            </div>
-          )}
-        </div>
-
-        <div
-          style={{
-            display: "flex",
-            alignItems: "center",
-            justifyContent: "center",
-            gap: "0.5rem",
-            flexWrap: "nowrap",
-            overflowX: "auto",
-            width: "100%",
-            padding: "0.25rem 0",
-          }}
-        >
-          <button
-            id="edit-dashboard-btn"
-            className="btn btn-secondary"
-            onClick={() => setIsEditDashboardOpen(true)}
-            style={{
-              display: "inline-flex",
-              alignItems: "center",
-              gap: "0.35rem",
-              fontWeight: 600,
-              fontSize: "0.82rem",
-              padding: "0.45rem 0.75rem",
-              whiteSpace: "nowrap",
-              flexShrink: 0,
-            }}
-          >
-            ⚡ Edit Dashboard
-          </button>
-
-          <button
-            id="ai-dashboard-editor-btn"
-            className="btn btn-secondary"
-            onClick={() => setIsAiEditorOpen(true)}
-            style={{
-              display: "inline-flex",
-              alignItems: "center",
-              gap: "0.35rem",
-              background: "rgba(99, 102, 241, 0.15)",
-              borderColor: "rgba(99, 102, 241, 0.4)",
-              color: theme.palette.textPrimary,
-              fontWeight: 600,
-              fontSize: "0.82rem",
-              padding: "0.45rem 0.75rem",
-              whiteSpace: "nowrap",
-              flexShrink: 0,
-            }}
-          >
-            ✨ Customize with AI
-          </button>
-
-          <button
-            id="generate-analysis-story-btn"
-            className="btn btn-primary"
-            onClick={handleOpenReportModal}
-            style={{
-              display: "inline-flex",
-              alignItems: "center",
-              gap: "0.35rem",
-              background: "var(--accent-emerald)",
-              fontWeight: 600,
-              fontSize: "0.82rem",
-              padding: "0.45rem 0.85rem",
-              whiteSpace: "nowrap",
-              flexShrink: 0,
-            }}
-          >
-            📑 Analysis Story & Report
-          </button>
-
-          <button
-            id="print-dashboard-btn"
-            className="btn btn-secondary"
-            onClick={handlePrintDashboard}
-            title="Print or export PDF of dashboard"
-            style={{
-              display: "inline-flex",
-              alignItems: "center",
-              gap: "0.3rem",
-              fontSize: "0.82rem",
-              padding: "0.45rem 0.75rem",
-              whiteSpace: "nowrap",
-              flexShrink: 0,
-            }}
-          >
-            🖨️ Print Dashboard
-          </button>
-
-          <button
-            id="save-project-btn"
-            className="btn btn-secondary"
-            onClick={handleSaveProject}
-            disabled={isSavingProject}
-            title="Save entire dashboard project to database"
-            style={{
-              display: "inline-flex",
-              alignItems: "center",
-              gap: "0.3rem",
-              fontSize: "0.82rem",
-              padding: "0.45rem 0.75rem",
-              borderColor: "rgba(16, 185, 129, 0.4)",
-              color: "var(--accent-emerald)",
-              fontWeight: 600,
-              whiteSpace: "nowrap",
-              flexShrink: 0,
-            }}
-          >
-            {isSavingProject ? "Saving..." : "💾 Save Project"}
-          </button>
-
-          <button
-            className="btn btn-secondary"
-            onClick={onBackToConfig}
-            title="Return to Step-by-Step Configuration"
-            style={{
-              fontSize: "0.82rem",
-              padding: "0.45rem 0.75rem",
-              whiteSpace: "nowrap",
-              flexShrink: 0,
-            }}
-          >
-            ⚙ Edit Config
-          </button>
-
-          <button
-            className="btn btn-secondary"
-            onClick={onReset}
-            title="Reset and start new session"
-            style={{
-              fontSize: "0.82rem",
-              padding: "0.45rem 0.75rem",
-              color: "var(--accent-rose)",
-              whiteSpace: "nowrap",
-              flexShrink: 0,
-            }}
-          >
-            New Session
-          </button>
-        </div>
       </div>
 
       {/* -------------------------------------------------------------------- */}

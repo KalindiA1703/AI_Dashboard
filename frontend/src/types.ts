@@ -189,6 +189,16 @@ export interface KpiSlotConfig {
   known_limitations?: string[];
   grain_context?: string;
   display_name_suggestions?: string[];
+  guided_hints?: {
+    step1_type?: string;
+    step2_measure?: string;
+    step3_filter?: string;
+    suggested_column?: string;
+    suggested_operation?: string;
+    suggested_filters?: KpiFilterCondition[];
+    recommended_is_ratio?: boolean;
+    has_filter_hint?: boolean;
+  };
   preview_result?: {
     status: string;
     is_preview: boolean;

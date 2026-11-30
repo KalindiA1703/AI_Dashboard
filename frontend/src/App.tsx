@@ -22,6 +22,7 @@ export function App() {
   const [lastSavedTime, setLastSavedTime] = useState<string | null>(null);
   const [refreshProjectsTrigger, setRefreshProjectsTrigger] = useState<number>(0);
   const [toastMessage, setToastMessage] = useState<string | null>(null);
+  const [isPresentationMode, setIsPresentationMode] = useState<boolean>(false);
 
   const defaultTheme: DashboardTheme = AVAILABLE_THEMES[0] || {
     id: "midnight-executive",
@@ -50,27 +51,44 @@ export function App() {
   // --------------------------------------------------------------------------
   // CORE DRAFT PERSISTENCE
   // --------------------------------------------------------------------------
-  const handleSaveDraft = async (explicit = true, overrideStage?: string, overrideStatus?: string) => {
-    if (!inspectionData) return;
+  const handleSaveDraft = async (
+    explicit = true,
+    overrideStage?: string,
+    overrideStatus?: string,
+    overrides?: {
+      theme?: DashboardTheme;
+      config?: DashboardConfigState | null;
+      inspection?: InspectionResponse;
+      substep?: ConfigStep;
+    }
+  ) => {
+    const activeInspection = overrides?.inspection || inspectionData;
+    if (!activeInspection) return;
     setSavingDraft(true);
     try {
       const stageToSave = overrideStage || appStage;
       const statusToSave = overrideStatus || (stageToSave === "dashboard_runtime" ? "completed" : "draft");
-      const themeId = selectedTheme?.id || defaultTheme.id;
+      const activeTheme = overrides?.theme || selectedTheme || defaultTheme;
+      const activeConfig = overrides?.config !== undefined ? overrides.config : dashboardConfig;
+      const activeSubstep = overrides?.substep || configSubstep;
 
       const payload = {
-        project_id: inspectionData.dataset_id,
-        name: dashboardConfig?.dashboard_title || inspectionData.dataset_name || inspectionData.original_filename || "Executive Project",
-        dataset_id: inspectionData.dataset_id,
+        project_id: activeInspection.dataset_id,
+        name:
+          activeConfig?.dashboard_title ||
+          activeInspection.dataset_name ||
+          activeInspection.original_filename ||
+          "Executive Project",
+        dataset_id: activeInspection.dataset_id,
         stage: stageToSave,
         status: statusToSave,
-        config_substep: configSubstep,
-        theme_id: themeId,
-        row_count: inspectionData.row_count || 0,
-        column_count: inspectionData.column_count || 0,
-        original_filename: inspectionData.original_filename,
-        inspection_data: inspectionData,
-        dashboard_config: dashboardConfig,
+        config_substep: activeSubstep,
+        theme_id: activeTheme.id,
+        row_count: activeInspection.row_count || 0,
+        column_count: activeInspection.column_count || 0,
+        original_filename: activeInspection.original_filename,
+        inspection_data: activeInspection,
+        dashboard_config: activeConfig,
       };
 
       const resp = await fetch(`${API_BASE_URL}/api/projects/save`, {
@@ -196,19 +214,28 @@ export function App() {
 
   const handleProceedNext = (theme: DashboardTheme) => {
     setSelectedTheme(theme);
+    const updatedConfig = dashboardConfig ? { ...dashboardConfig, theme_id: theme.id } : null;
+    if (updatedConfig) {
+      setDashboardConfig(updatedConfig);
+    }
     setAppStage("dashboard_config");
-    handleSaveDraft(false, "dashboard_config");
+    handleSaveDraft(false, "dashboard_config", undefined, { theme, config: updatedConfig });
   };
 
   return (
     <>
-      <Header
-        onNavigateHome={handleNavigateHome}
-        activeProjectName={inspectionData?.dataset_name || inspectionData?.original_filename}
-        onSaveDraft={inspectionData ? () => handleSaveDraft(true) : undefined}
-        savingDraft={savingDraft}
-        lastSavedTime={lastSavedTime}
-      />
+      {!(appStage === "dashboard_runtime" && isPresentationMode) && (
+        <Header
+          onNavigateHome={() => {
+            setIsPresentationMode(false);
+            handleNavigateHome();
+          }}
+          activeProjectName={inspectionData?.dataset_name || inspectionData?.original_filename}
+          onSaveDraft={inspectionData ? () => handleSaveDraft(true) : undefined}
+          savingDraft={savingDraft}
+          lastSavedTime={lastSavedTime}
+        />
+      )}
 
       {/* Floating Toast Notification */}
       {toastMessage && (
@@ -275,7 +302,7 @@ export function App() {
             onReset={handleReset}
             onUpdateInspection={(updated) => {
               setInspectionData(updated);
-              handleSaveDraft(false);
+              handleSaveDraft(false, "inspection", undefined, { inspection: updated });
             }}
             onConfirmReadiness={handleConfirmReadiness}
             onSaveDraftAndExit={handleNavigateHome}
@@ -286,6 +313,14 @@ export function App() {
             onBack={handleBackToInspection}
             onReset={handleReset}
             onProceedNext={handleProceedNext}
+            onSelectTheme={(theme) => {
+              setSelectedTheme(theme);
+              const updatedConfig = dashboardConfig ? { ...dashboardConfig, theme_id: theme.id } : null;
+              if (updatedConfig) {
+                setDashboardConfig(updatedConfig);
+              }
+              handleSaveDraft(false, "theme_selection", undefined, { theme, config: updatedConfig });
+            }}
             initialThemeId={selectedTheme?.id || "midnight-executive"}
             onSaveDraftAndExit={handleNavigateHome}
           />
@@ -294,9 +329,11 @@ export function App() {
             inspection={inspectionData}
             theme={selectedTheme || defaultTheme}
             initialStep={configSubstep}
+            initialConfig={dashboardConfig}
+            onConfigChange={(updated) => setDashboardConfig(updated)}
             onStepChange={(step) => {
               setConfigSubstep(step);
-              handleSaveDraft(false, "dashboard_config");
+              handleSaveDraft(false, "dashboard_config", undefined, { substep: step });
             }}
             onBackToTheme={() => {
               setAppStage("theme_selection");
@@ -307,7 +344,7 @@ export function App() {
             onLaunchDashboard={(config) => {
               setDashboardConfig(config);
               setAppStage("dashboard_runtime");
-              handleSaveDraft(false, "dashboard_runtime", "completed");
+              handleSaveDraft(false, "dashboard_runtime", "completed", { config });
             }}
           />
         ) : (
@@ -316,11 +353,17 @@ export function App() {
               inspection={inspectionData}
               theme={selectedTheme || defaultTheme}
               initialConfig={dashboardConfig}
+              isPresentationMode={isPresentationMode}
+              onTogglePresentationMode={() => setIsPresentationMode((p) => !p)}
               onBackToConfig={() => {
+                setIsPresentationMode(false);
                 setAppStage("dashboard_config");
                 handleSaveDraft(false, "dashboard_config");
               }}
-              onReset={handleReset}
+              onReset={() => {
+                setIsPresentationMode(false);
+                handleReset();
+              }}
             />
           )
         )}

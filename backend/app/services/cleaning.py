@@ -286,9 +286,9 @@ def profile_data_quality(df: pd.DataFrame, key_column: Optional[str] = None) -> 
                     "examples": err_samples,
                     "recommended_actions": [
                         {
-                            "action": "fill_null",
+                            "action": "replace_placeholders",
                             "label": f"Convert Formula Errors in '{col}' to Null",
-                            "params": {"column": col, "method": "constant", "value": None},
+                            "params": {"column": col, "placeholders": formula_errors},
                             "is_destructive": False,
                             "impact_explanation": "Treats broken calculation cells as standard missing values."
                         }

@@ -46,6 +46,15 @@ def _profile_column(df: pd.DataFrame, col: str) -> Dict[str, Any]:
 
     col_lower = col.lower().strip()
 
+    # Check calendar Year integers (e.g. 2019..2025) as temporal dimensions
+    if not is_datetime and is_numeric and distinct_count >= 3 and re.search(r"(^|_|\b)(year|yr)($|_|\b)", col_lower):
+        try:
+            num_vals = pd.to_numeric(non_null_series, errors="coerce").dropna()
+            if not num_vals.empty and float(num_vals.min()) >= 1900 and float(num_vals.max()) <= 2100:
+                is_datetime = True
+        except Exception:
+            pass
+
     # Check for date strings if not native datetime
     if not is_datetime and not is_numeric and distinct_count > 0:
         sample_str = [str(v).strip() for v in unique_vals[:20]]
@@ -123,7 +132,8 @@ def generate_preview_data(
     x_axis: str,
     y_axis: str = "count",
     aggregation: str = "sum",
-    series_group: Optional[str] = None
+    series_group: Optional[str] = None,
+    sort_by_x: bool = False
 ) -> List[Dict[str, Any]]:
     """Compute aggregated chart preview data points deterministically (Backwards-compatible)."""
     if df.empty or not x_axis or x_axis not in df.columns:
@@ -161,11 +171,15 @@ def generate_preview_data(
                 agg_df = grouped.size().reset_index(name="count")
                 agg_val_col = "count"
 
-            agg_df = agg_df.sort_values(by=agg_val_col, ascending=False).head(15)
-            for _, row in agg_df.iterrows():
+            if sort_by_x:
+                agg_df = agg_df.sort_values(by=x_axis, ascending=True).head(24)
+            else:
+                agg_df = agg_df.sort_values(by=agg_val_col, ascending=False).head(15)
+            for cat_raw, val_raw in zip(agg_df[x_axis].tolist(), agg_df[agg_val_col].tolist()):
+                cat_str = str(int(cat_raw)) if isinstance(cat_raw, (int, float)) and not isinstance(cat_raw, bool) and float(cat_raw).is_integer() else str(cat_raw)
                 preview_points.append({
-                    "category": str(row[x_axis]),
-                    "value": round(float(row[agg_val_col]), 2)
+                    "category": cat_str,
+                    "value": round(float(val_raw), 2)
                 })
     except Exception:
         preview_points = []
@@ -490,7 +504,7 @@ def recommend_chart_configuration(
         assumptions.append(f"Null records excluded from aggregation for: {', '.join(null_cols)}.")
 
     # -------------------------------------------------------------------------
-    # CASE 1: HR ATTRITION & BINARY PROPORTION COMPARISON (e.g. Department + Attrition)
+    # CASE 1: HR ATTRITION & BINARY PROPORTION COMPARISON (e.g. Gender + Attrition, Dept + Attrition)
     # -------------------------------------------------------------------------
     non_attrition_cats = [c for c in categorical_cols if c not in attrition_cols]
     if not date_cols and attrition_cols and non_attrition_cats and len(valid_fields) == 2:
@@ -499,6 +513,7 @@ def recommend_chart_configuration(
         st_profile = profile_map[status_col]
         dim_profile = profile_map[dim_col]
         pos_val = st_profile["positive_val"] or "Yes"
+        dim_lower = dim_col.lower().strip()
 
         analytical_intent = "proportion_comparison"
         x_axis = dim_col
@@ -507,25 +522,43 @@ def recommend_chart_configuration(
         aggregation = "count"
 
         cardinality = dim_profile["distinct_count"]
-        if cardinality <= 7:
+        is_compact_split = cardinality == 2 or (
+            cardinality <= 4
+            and any(k in dim_lower for k in ["gender", "sex", "marital", "segment", "channel", "tier", "device"])
+        )
+
+        if is_compact_split:
+            recommended_type = "pie"
+            alternative_types = ["donut", "stacked_100_column", "clustered_column", "treemap", "bar", "column", "table"]
+            explanation = (
+                f"A Pie Chart is recommended because '{dim_col}' has only {cardinality} compact groups, "
+                f"making the proportional share of '{pos_val}' ({status_col}) immediately clear at a glance."
+            )
+        elif cardinality <= 6:
             recommended_type = "stacked_100_column"
             alternative_types = ["stacked_100_bar", "clustered_column", "clustered_bar", "donut", "pie", "treemap", "heatmap", "bar", "column", "table"]
             explanation = (
                 f"A 100% Stacked Column Chart is recommended to compare '{status_col}' proportions "
-                f"across distinct {dim_col} categories. This normalizes for differing department headcount "
-                f"sizes, allowing instant visual comparison of relative turnover rates."
+                f"across {cardinality} {dim_col} categories. This normalizes for differing group sizes, "
+                f"allowing instant visual comparison of relative rates."
+            )
+        elif cardinality <= 10:
+            recommended_type = "clustered_bar"
+            alternative_types = ["stacked_100_bar", "bar", "treemap", "heatmap", "clustered_column", "donut", "pie", "table"]
+            explanation = (
+                f"A Clustered Bar Chart is recommended to compare active versus '{pos_val}' counts "
+                f"side-by-side across {cardinality} {dim_col} categories without label crowding."
             )
         else:
-            recommended_type = "stacked_100_bar"
-            alternative_types = ["stacked_100_column", "clustered_bar", "clustered_column", "treemap", "donut", "pie", "heatmap", "bar", "column", "table"]
+            recommended_type = "bar"
+            alternative_types = ["treemap", "pareto", "clustered_bar", "stacked_100_bar", "heatmap", "table"]
             explanation = (
-                f"A 100% Stacked Bar Chart is recommended to compare '{status_col}' composition "
-                f"across {cardinality} {dim_col} categories without label crowding, clearly contrasting "
-                f"active versus departed employee proportions."
+                f"A Horizontal Bar Chart is recommended to rank the highest '{pos_val}' volumes "
+                f"across {cardinality} {dim_col} categories cleanly."
             )
 
-        assumptions.append(f"Attrition defined by positive flag '{pos_val}' in '{status_col}'.")
-        assumptions.append("Proportions calculated as Leavers vs Retained per department census.")
+        assumptions.append(f"Attrition/event defined by positive flag '{pos_val}' in '{status_col}'.")
+        assumptions.append("Proportions calculated across observed records per category.")
 
         # Compute previews for candidates
         previews_by_type["stacked_100_column"] = _generate_stacked_100_preview(df, dim_col, status_col, pos_val)
@@ -541,6 +574,7 @@ def recommend_chart_configuration(
         previews_by_type["donut"] = previews_by_type["bar"][:6]
         previews_by_type["pie"] = previews_by_type["bar"][:6]
         previews_by_type["treemap"] = _generate_treemap_preview(leaver_target_df, dim_col)
+        previews_by_type["pareto"] = _generate_pareto_preview(leaver_target_df, dim_col)
         previews_by_type["table"] = _generate_table_preview(df, [dim_col, status_col])
 
     # -------------------------------------------------------------------------
@@ -636,7 +670,7 @@ def recommend_chart_configuration(
             )
             assumptions.append(f"Values aggregated by sequential date points along '{d_col}'.")
 
-            line_data = generate_preview_data(df, d_col, num_col, "sum")
+            line_data = generate_preview_data(df, d_col, num_col, "sum", sort_by_x=True)
             previews_by_type["line"] = line_data
             previews_by_type["area"] = line_data
             previews_by_type["column"] = line_data
@@ -657,7 +691,7 @@ def recommend_chart_configuration(
 
             filtered = df[df[status_col].astype(str).str.strip().str.lower() == str(pos_val).strip().lower()]
             trend_df = filtered if not filtered.empty else df
-            line_data = generate_preview_data(trend_df, d_col, "count", "count")
+            line_data = generate_preview_data(trend_df, d_col, "count", "count", sort_by_x=True)
             previews_by_type["line"] = line_data
             previews_by_type["area"] = line_data
             previews_by_type["column"] = line_data
@@ -672,7 +706,7 @@ def recommend_chart_configuration(
             alternative_types = ["area", "column", "bar", "table"]
             explanation = f"A Multi-series Line Chart is recommended to compare volume trajectory over '{d_col}' segmented by '{cat}'."
 
-            line_data = generate_preview_data(df, d_col, "count", "count")
+            line_data = generate_preview_data(df, d_col, "count", "count", sort_by_x=True)
             previews_by_type["line"] = line_data
             previews_by_type["area"] = line_data
             previews_by_type["column"] = line_data
@@ -724,47 +758,74 @@ def recommend_chart_configuration(
         previews_by_type["table"] = _generate_table_preview(df, [num_col])
 
     # -------------------------------------------------------------------------
-    # CASE 6: CATEGORICAL + NUMERIC MEASURE (Categorical Comparison)
+    # CASE 6: CATEGORICAL + NUMERIC MEASURE (Categorical Comparison / Pareto / Treemap)
     # -------------------------------------------------------------------------
     elif categorical_cols and numeric_cols:
         cat_col = categorical_cols[0]
         num_col = numeric_cols[0]
+        num_lower = num_col.lower()
         cardinality = profile_map[cat_col]["distinct_count"]
         analytical_intent = "comparison"
         x_axis = cat_col
         y_axis = num_col
-        aggregation = "sum"
+        is_avg_metric = any(k in num_lower for k in ["rate", "ratio", "pct", "percent", "avg", "mean", "score", "rating", "price", "salary", "income", "age", "tenure"])
+        aggregation = "average" if is_avg_metric else "sum"
+
+        bar_data = generate_preview_data(df, cat_col, num_col, aggregation)
+        pareto_data = _generate_pareto_preview(df, cat_col, num_col)
+
+        # Detect skewed 80/20 distribution for additive metrics with >= 6 categories
+        is_additive = not is_avg_metric
+        is_pareto_skewed = (
+            is_additive
+            and cardinality >= 6
+            and len(pareto_data) >= 6
+            and pareto_data[min(2, len(pareto_data) - 1)].get("cumulative_pct", 0) >= 65.0
+        )
 
         if cardinality <= 5:
             recommended_type = "column"
             alternative_types = ["bar", "donut", "pie", "treemap", "pareto", "table"]
             explanation = (
-                f"A Vertical Column Chart is recommended to compare '{num_col}' across {cardinality} distinct "
+                f"A Vertical Column Chart is recommended to compare {aggregation} of '{num_col}' across {cardinality} distinct "
                 f"categories in '{cat_col}', providing clear height contrast."
+            )
+        elif is_pareto_skewed:
+            recommended_type = "pareto"
+            alternative_types = ["bar", "treemap", "column", "donut", "table"]
+            explanation = (
+                f"A Pareto (80/20) Chart is recommended because a small set of top '{cat_col}' categories "
+                f"drives most of '{num_col}', combining frequency bars with a cumulative percentage curve."
+            )
+        elif 6 <= cardinality <= 10 and is_additive and all(p["value"] >= 0 for p in bar_data):
+            recommended_type = "treemap"
+            alternative_types = ["bar", "column", "pareto", "donut", "pie", "table"]
+            explanation = (
+                f"A Treemap is recommended to visualize how '{num_col}' is distributed across {cardinality} "
+                f"'{cat_col}' segments proportionally by block area."
             )
         elif cardinality <= 15:
             recommended_type = "bar"
-            alternative_types = ["column", "donut", "pie", "treemap", "pareto", "table"]
+            alternative_types = ["column", "treemap", "pareto", "donut", "pie", "table"]
             explanation = (
-                f"A Horizontal Bar Chart is recommended to compare '{num_col}' across {cardinality} categories "
+                f"A Horizontal Bar Chart is recommended to compare {aggregation} of '{num_col}' across {cardinality} categories "
                 f"in '{cat_col}' without label truncation or crowding."
             )
         else:
             recommended_type = "bar"
             alternative_types = ["column", "treemap", "pareto", "table"]
             explanation = (
-                f"A Horizontal Bar Chart ranking the top 10 categories is recommended due to high "
+                f"A Horizontal Bar Chart ranking the top 15 categories is recommended due to high "
                 f"cardinality ({cardinality} values) in '{cat_col}'."
             )
             assumptions.append(f"Displays top categories by '{num_col}' to prevent unreadable crowding.")
 
-        bar_data = generate_preview_data(df, cat_col, num_col, "sum")
         previews_by_type["bar"] = bar_data
         previews_by_type["column"] = bar_data
         previews_by_type["donut"] = bar_data[:6]
         previews_by_type["pie"] = bar_data[:6]
-        previews_by_type["treemap"] = _generate_treemap_preview(df, cat_col, num_col, "sum")
-        previews_by_type["pareto"] = _generate_pareto_preview(df, cat_col, num_col)
+        previews_by_type["treemap"] = _generate_treemap_preview(df, cat_col, num_col, aggregation)
+        previews_by_type["pareto"] = pareto_data
         previews_by_type["table"] = _generate_table_preview(df, [cat_col, num_col])
 
     # -------------------------------------------------------------------------
@@ -783,12 +844,26 @@ def recommend_chart_configuration(
             recommended_type = "funnel"
             alternative_types = ["bar", "column", "donut", "pie", "treemap", "table"]
             explanation = f"A Funnel Chart is recommended to illustrate progressive stage volume and conversion drop-off across '{cat_col}'."
+        elif cardinality <= 3:
+            recommended_type = "pie"
+            alternative_types = ["donut", "column", "bar", "treemap", "table"]
+            explanation = (
+                f"A Pie Chart is recommended because '{cat_col}' has {cardinality} concise categories, "
+                f"making proportional share easy to read immediately."
+            )
         elif cardinality <= 5:
             recommended_type = "donut"
             alternative_types = ["pie", "column", "bar", "treemap", "funnel", "table"]
             explanation = (
-                f"A Donut Chart is recommended because '{cat_col}' has a concise set of {cardinality} categories, "
+                f"A Donut Chart is recommended because '{cat_col}' has {cardinality} categories, "
                 f"rendering clean proportional volume shares."
+            )
+        elif cardinality <= 10:
+            recommended_type = "treemap"
+            alternative_types = ["bar", "column", "pareto", "donut", "table"]
+            explanation = (
+                f"A Treemap is recommended to visualize record distribution across {cardinality} categories "
+                f"in '{cat_col}' proportionally without cramped bars."
             )
         else:
             recommended_type = "bar"
@@ -811,17 +886,28 @@ def recommend_chart_configuration(
     elif len(categorical_cols) >= 2:
         cat1 = categorical_cols[0]
         cat2 = categorical_cols[1]
+        c1_card = profile_map[cat1]["distinct_count"]
+        c2_card = profile_map[cat2]["distinct_count"]
         analytical_intent = "cross_tabulation"
         x_axis = cat1
         series_group = cat2
         y_axis = "count"
         aggregation = "count"
-        recommended_type = "clustered_column"
-        alternative_types = ["clustered_bar", "stacked_column", "stacked_bar", "donut", "pie", "treemap", "heatmap", "table"]
-        explanation = (
-            f"A Clustered Column Chart is recommended to compare distribution frequencies across '{cat1}' "
-            f"segmented by '{cat2}' side-by-side."
-        )
+
+        if c1_card > 6 or c2_card > 5:
+            recommended_type = "heatmap"
+            alternative_types = ["clustered_bar", "clustered_column", "treemap", "stacked_bar", "table"]
+            explanation = (
+                f"A Matrix Heatmap is recommended because '{cat1}' ({c1_card}) and '{cat2}' ({c2_card}) "
+                f"form a dense cross-tabulation grid where intensity shading highlights concentrations cleanly."
+            )
+        else:
+            recommended_type = "clustered_column"
+            alternative_types = ["clustered_bar", "stacked_column", "stacked_bar", "donut", "pie", "treemap", "heatmap", "table"]
+            explanation = (
+                f"A Clustered Column Chart is recommended to compare distribution frequencies across '{cat1}' "
+                f"segmented by '{cat2}' side-by-side."
+            )
 
         clustered_data = _generate_clustered_preview(df, cat1, cat2)
         previews_by_type["clustered_column"] = clustered_data

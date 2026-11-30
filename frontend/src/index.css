@@ -42,6 +42,22 @@
   --transition-normal: 250ms ease;
 }
 
+@media print {
+  .app-header,
+  .no-print {
+    display: none !important;
+  }
+  .app-container {
+    padding: 0.5rem !important;
+    max-width: 100% !important;
+  }
+  body {
+    background: #0b0f19 !important;
+    -webkit-print-color-adjust: exact;
+    print-color-adjust: exact;
+  }
+}
+
 * {
   box-sizing: border-box;
   margin: 0;

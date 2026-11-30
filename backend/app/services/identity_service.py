@@ -91,44 +91,57 @@ def suggest_dashboard_titles(df: pd.DataFrame, dataset_name: str = "") -> List[s
 
 def suggest_kpi_display_names(kpi_query: str, definition_type: str = "") -> List[str]:
     """Suggest clearer, professional display name alternatives based on KPI concept."""
-    q_lower = kpi_query.lower()
-    
-    if "active" in q_lower:
+    q_lower = kpi_query.lower().strip()
+    title_case = kpi_query.strip().title()
+
+    # Preserve specific qualifiers (e.g. Female Employees, Sales Revenue) instead of generic headcount names
+    specific_qualifiers = [
+        "female", "male", "sales", "hr", "r&d", "research", "overtime",
+        "married", "single", "divorced", "department", "role", "senior", "junior"
+    ]
+    has_qualifier = any(q in q_lower for q in specific_qualifiers)
+
+    if "active" in q_lower and not has_qualifier:
         return [
             "Active Workforce",
             "Current Employed Headcount",
             "Net Active Personnel"
         ]
-    elif "total" in q_lower or "headcount" in q_lower or "employee" in q_lower:
+    elif ("total" in q_lower or "headcount" in q_lower or "employee" in q_lower) and not has_qualifier:
         return [
             "Total Headcount",
             "Overall Employee Census",
             "Total Registered Staff"
         ]
-    elif "attrition" in q_lower or "churn" in q_lower or "turnover" in q_lower:
+    elif ("attrition" in q_lower or "churn" in q_lower or "turnover" in q_lower) and not has_qualifier:
         return [
             "Annualized Attrition Rate",
             "Workforce Turnover Percentage",
             "Voluntary Separation Frequency"
         ]
-    elif "salary" in q_lower or "compensation" in q_lower or "pay" in q_lower:
+    elif ("salary" in q_lower or "compensation" in q_lower or "pay" in q_lower) and not has_qualifier:
         return [
             "Mean Base Compensation",
             "Average Salary per Employee",
             "Workforce Average Pay"
         ]
-    elif "revenue" in q_lower or "sales" in q_lower:
+    elif ("revenue" in q_lower or "sales" in q_lower) and not has_qualifier:
         return [
             "Gross Commercial Revenue",
             "Total Realized Sales",
             "Aggregate Commercial Volume"
         ]
-    else:
-        title_case = kpi_query.strip().title()
+    elif "employee" in q_lower and has_qualifier:
         return [
             title_case,
-            f"Aggregate {title_case}",
-            f"{title_case} Metric"
+            f"{title_case} Count",
+            f"{title_case} Share (%)"
+        ]
+    else:
+        return [
+            title_case,
+            f"{title_case} Count" if "rate" not in q_lower and "%" not in q_lower else title_case,
+            f"{title_case} Share (%)"
         ]
 
 def suggest_chart_titles(

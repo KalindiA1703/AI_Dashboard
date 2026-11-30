@@ -1,4 +1,4 @@
-import React, { useState, useEffect } from "react";
+import React, { useState, useEffect, useRef, useMemo } from "react";
 import type {
   InspectionResponse,
   QualityIssue,
@@ -9,6 +9,17 @@ import type {
   QualityProfileResponse
 } from "../types";
 import { API_BASE_URL } from "../config/api";
+import {
+  formatActionLabel,
+  formatCompactExample,
+  formatShortActionSummary,
+  formatShortProblemSummary,
+  getCustomConstantAction,
+  getPrimarySolutions,
+  isActionableIssue,
+  isProbableKeyColumn,
+  isSafeAutoFixIssue,
+} from "../utils/cleaningPlainText";
 
 interface InspectionViewProps {
   inspection: InspectionResponse;
@@ -25,9 +36,10 @@ export const InspectionView: React.FC<InspectionViewProps> = ({
   onConfirmReadiness,
   onSaveDraftAndExit,
 }) => {
-  // Navigation / View Tabs
+  // Primary simplified view state
   const [activeTab, setActiveTab] = useState<"cleaning" | "explorer" | "history">("cleaning");
-  const [cleaningSubView, setCleaningSubView] = useState<"overview" | "guided" | "final">("overview");
+  const [showAdvanced, setShowAdvanced] = useState(false);
+  const [reviewCompleted, setReviewCompleted] = useState(false);
 
   // Quality Issues & Review State
   const [qualityIssues, setQualityIssues] = useState<QualityIssue[]>([]);
@@ -35,39 +47,133 @@ export const InspectionView: React.FC<InspectionViewProps> = ({
   const [checksNotPerformed, setChecksNotPerformed] = useState<string[]>([]);
   const [profilingLimitations, setProfilingLimitations] = useState<string[]>([]);
   const [isLoadingIssues, setIsLoadingIssues] = useState(false);
+  const [hasLoadedProfile, setHasLoadedProfile] = useState(false);
   const [currentIssueIndex, setCurrentIssueIndex] = useState(0);
   const [issueStatuses, setIssueStatuses] = useState<Record<string, IssueStatus>>({});
 
-  // Selected Action & Custom Parameters
-  const [selectedAction, setSelectedAction] = useState<CleaningAction | null>(null);
-  const [customParamValue, setCustomParamValue] = useState<string>("");
-
+  // Duplicate Key Auto-Detection
   const [candidateKeyColumns, setCandidateKeyColumns] = useState<string[]>([]);
   const [selectedKeyColumn, setSelectedKeyColumn] = useState<string>("");
+  const initializedKeyDatasetRef = useRef<string | null>(null);
+  const pendingTargetIdRef = useRef<string | null>(null);
+  const lastResolvedIdsRef = useRef<string[][]>([]);
 
-  const handleKeyColumnChange = (newKey: string) => {
-    setSelectedKeyColumn(newKey);
-    fetchQualityProfileWithKey(newKey);
-    setCurrentIssueIndex(0);
-    setPreviewData(null);
-  };
-
-  // Preview & Approval State
-  const [previewData, setPreviewData] = useState<CleaningPreviewResponse | null>(null);
-  const [isPreviewLoading, setIsPreviewLoading] = useState(false);
-  const [isApplying, setIsApplying] = useState(false);
+  // Solution Execution & Optional Custom/Preview Controls
+  const [applyingActionKey, setApplyingActionKey] = useState<string | null>(null);
+  const [pendingDestructiveAction, setPendingDestructiveAction] = useState<CleaningAction | null>(null);
+  const [isAutoFixing, setIsAutoFixing] = useState(false);
   const [isUndoing, setIsUndoing] = useState(false);
+  const [showCustomInput, setShowCustomInput] = useState(false);
+  const [customParamValue, setCustomParamValue] = useState<string>("");
+  const [previewData, setPreviewData] = useState<CleaningPreviewResponse | null>(null);
+  const [previewedAction, setPreviewedAction] = useState<CleaningAction | null>(null);
+  const [isPreviewLoading, setIsPreviewLoading] = useState(false);
+  const [showAllPreviewColumns, setShowAllPreviewColumns] = useState(false);
+
+  // Notifications
   const [actionError, setActionError] = useState<string | null>(null);
   const [actionSuccessMessage, setActionSuccessMessage] = useState<string | null>(null);
 
-  // Audit History
+  // Audit History & Clipboard (Advanced View)
   const [historyItems, setHistoryItems] = useState<OperationHistoryItem[]>([]);
   const [isLoadingHistory, setIsLoadingHistory] = useState(false);
-
-  // Clipboard Fingerprint
   const [copiedFingerprint, setCopiedFingerprint] = useState(false);
 
   const stateIndex = inspection.state_index ?? 0;
+
+  // Derived issue lists: focus strictly on actionable issues
+  const actionableIssues = useMemo(
+    () => qualityIssues.filter(isActionableIssue),
+    [qualityIssues]
+  );
+  const infoOnlyNotes = useMemo(
+    () => qualityIssues.filter((issue) => !isActionableIssue(issue)),
+    [qualityIssues]
+  );
+
+  const confirmedInfoNotes = useMemo(
+    () => infoOnlyNotes.filter((issue) => issue.severity === "confirmed_issue"),
+    [infoOnlyNotes]
+  );
+  const advisoryInfoNotes = useMemo(
+    () => infoOnlyNotes.filter((issue) => issue.severity !== "confirmed_issue"),
+    [infoOnlyNotes]
+  );
+
+  const safeCurrentIndex =
+    actionableIssues.length > 0 ? Math.min(currentIssueIndex, actionableIssues.length - 1) : 0;
+  const currentIssue: QualityIssue | undefined = actionableIssues[safeCurrentIndex];
+
+  const primarySolutions = useMemo(
+    () => (currentIssue ? getPrimarySolutions(currentIssue) : []),
+    [currentIssue]
+  );
+  const customConstantAction = useMemo(
+    () => (currentIssue ? getCustomConstantAction(currentIssue) : null),
+    [currentIssue]
+  );
+
+  const totalActionable = actionableIssues.length;
+  const resolvedCount = Object.values(issueStatuses).filter((s) => s === "resolved").length;
+  const skippedCount = Object.values(issueStatuses).filter(
+    (s) => s === "skipped" || s === "rejected"
+  ).length;
+  const pendingActionableCount = actionableIssues.filter(
+    (issue) => (issueStatuses[issue.id] || "pending") === "pending"
+  ).length;
+  const progressPercent =
+    totalActionable > 0
+      ? Math.round(((totalActionable - pendingActionableCount) / totalActionable) * 100)
+      : 100;
+
+  const safeAutoFixIssues = useMemo(
+    () =>
+      actionableIssues.filter(
+        (issue) =>
+          (issueStatuses[issue.id] || "pending") === "pending" && isSafeAutoFixIssue(issue)
+      ),
+    [actionableIssues, issueStatuses]
+  );
+
+  const previewColumns = useMemo(() => {
+    if (showAllPreviewColumns) return inspection.columns;
+    const targetNames = new Set<string>();
+    if (currentIssue?.affected_column) {
+      currentIssue.affected_column.split(",").forEach((c) => targetNames.add(c.trim()));
+    }
+    const probable = candidateKeyColumns.filter(isProbableKeyColumn);
+    const idCol = selectedKeyColumn || probable[0];
+    if (targetNames.size > 0) {
+      const focused = inspection.columns.filter(
+        (c) => targetNames.has(c.name) || (idCol && c.name === idCol)
+      );
+      if (focused.length > 0) return focused;
+    }
+    return inspection.columns.slice(0, Math.min(4, inspection.columns.length));
+  }, [showAllPreviewColumns, inspection.columns, currentIssue, selectedKeyColumn, candidateKeyColumns]);
+
+  const resetIssueTransientState = () => {
+    setPreviewData(null);
+    setPreviewedAction(null);
+    setPendingDestructiveAction(null);
+    setShowCustomInput(false);
+    setCustomParamValue("");
+    setShowAllPreviewColumns(false);
+    setActionError(null);
+  };
+
+  const handleDownloadCleanedReport = (format: "xlsx" | "csv" = "xlsx") => {
+    const url = `${API_BASE_URL}/api/datasets/${inspection.dataset_id}/export?format=${format}`;
+    const link = document.createElement("a");
+    link.href = url;
+    link.setAttribute(
+      "download",
+      `cleaned_${inspection.original_filename.replace(/\.[^/.]+$/, "")}_state${stateIndex}.${format}`
+    );
+    document.body.appendChild(link);
+    link.click();
+    document.body.removeChild(link);
+  };
 
   const copyFingerprint = () => {
     navigator.clipboard.writeText(inspection.logical_fingerprint);
@@ -75,68 +181,6 @@ export const InspectionView: React.FC<InspectionViewProps> = ({
     setTimeout(() => setCopiedFingerprint(false), 2000);
   };
 
-  const handleDownloadCleanedReport = (format: "xlsx" | "csv" = "xlsx") => {
-    const url = `${API_BASE_URL}/api/datasets/${inspection.dataset_id}/export?format=${format}`;
-    const link = document.createElement("a");
-    link.href = url;
-    link.setAttribute("download", `cleaned_${inspection.original_filename.replace(/\.[^/.]+$/, "")}_state${stateIndex}.${format}`);
-    document.body.appendChild(link);
-    link.click();
-    document.body.removeChild(link);
-  };
-
-  // Load backend-driven quality issues and recommendations
-  const fetchQualityProfileWithKey = async (keyCol?: string) => {
-    setIsLoadingIssues(true);
-    try {
-      const activeKey = keyCol !== undefined ? keyCol : selectedKeyColumn;
-      const url = activeKey
-        ? `${API_BASE_URL}/api/datasets/${inspection.dataset_id}/profile?key_column=${encodeURIComponent(activeKey)}`
-        : `${API_BASE_URL}/api/datasets/${inspection.dataset_id}/profile`;
-
-      const resp = await fetch(url);
-      if (resp.ok) {
-        const data: QualityProfileResponse = await resp.json();
-        const issues = data.issues || [];
-        setQualityIssues(issues);
-        setChecksPerformed(data.checks_performed || []);
-        setChecksNotPerformed(data.checks_not_performed || []);
-        setProfilingLimitations(data.limitations || []);
-        if (data.candidate_key_columns && data.candidate_key_columns.length > 0) {
-          setCandidateKeyColumns(data.candidate_key_columns);
-        } else {
-          setCandidateKeyColumns(inspection.columns.map((c) => c.name));
-        }
-
-        // Initialize statuses for any new issues
-        setIssueStatuses((prev) => {
-          const updated = { ...prev };
-          issues.forEach((issue) => {
-            if (!updated[issue.id]) {
-              updated[issue.id] = "pending";
-            }
-          });
-          return updated;
-        });
-
-        // Set default selected action for current issue
-        if (issues.length > 0) {
-          const current = issues[currentIssueIndex] || issues[0];
-          if (current.recommended_actions && current.recommended_actions.length > 0) {
-            setSelectedAction(current.recommended_actions[0]);
-          }
-        }
-      }
-    } catch {
-      // Retain existing state on failure
-    } finally {
-      setIsLoadingIssues(false);
-    }
-  };
-
-  const fetchQualityProfile = () => fetchQualityProfileWithKey();
-
-  // Load audit history
   const fetchAuditHistory = async () => {
     setIsLoadingHistory(true);
     try {
@@ -152,52 +196,206 @@ export const InspectionView: React.FC<InspectionViewProps> = ({
     }
   };
 
+  const fetchQualityProfileWithKey = async (keyCol?: string) => {
+    setIsLoadingIssues(true);
+    try {
+      const activeKey = keyCol !== undefined ? keyCol : selectedKeyColumn;
+      const url = activeKey
+        ? `${API_BASE_URL}/api/datasets/${inspection.dataset_id}/profile?key_column=${encodeURIComponent(activeKey)}`
+        : `${API_BASE_URL}/api/datasets/${inspection.dataset_id}/profile`;
+
+      const resp = await fetch(url);
+      if (resp.ok) {
+        const data: QualityProfileResponse = await resp.json();
+        const issues = data.issues || [];
+        const cols =
+          data.candidate_key_columns && data.candidate_key_columns.length > 0
+            ? data.candidate_key_columns
+            : inspection.columns.map((c) => c.name);
+        setCandidateKeyColumns(cols);
+
+        // On initial load for a dataset, auto-check duplicates using the top probable ID column
+        if (initializedKeyDatasetRef.current !== inspection.dataset_id) {
+          initializedKeyDatasetRef.current = inspection.dataset_id;
+          const autoKey = cols.find(isProbableKeyColumn);
+          if (autoKey && !activeKey) {
+            setSelectedKeyColumn(autoKey);
+            const autoResp = await fetch(
+              `${API_BASE_URL}/api/datasets/${inspection.dataset_id}/profile?key_column=${encodeURIComponent(autoKey)}`
+            );
+            if (autoResp.ok) {
+              const autoData: QualityProfileResponse = await autoResp.json();
+              const autoIssues = autoData.issues || [];
+              applyLoadedIssues(autoData, autoIssues);
+              return;
+            }
+          }
+        }
+
+        applyLoadedIssues(data, issues);
+      }
+    } catch {
+      // Retain existing state on failure
+    } finally {
+      setIsLoadingIssues(false);
+      setHasLoadedProfile(true);
+    }
+  };
+
+  const applyLoadedIssues = (report: QualityProfileResponse, issues: QualityIssue[]) => {
+    setQualityIssues(issues);
+    setChecksPerformed(report.checks_performed || []);
+    setChecksNotPerformed(report.checks_not_performed || []);
+    setProfilingLimitations(report.limitations || []);
+    const nextActionable = issues.filter(isActionableIssue);
+
+    setIssueStatuses((prev) => {
+      const updated = { ...prev };
+      issues.forEach((issue) => {
+        if (!updated[issue.id]) {
+          updated[issue.id] = "pending";
+        }
+      });
+      return updated;
+    });
+
+    const targetId = pendingTargetIdRef.current;
+    pendingTargetIdRef.current = null;
+
+    if (nextActionable.length === 0 || targetId === "__DONE__") {
+      setReviewCompleted(true);
+      setCurrentIssueIndex(0);
+    } else if (targetId) {
+      const targetIdx = nextActionable.findIndex((i) => i.id === targetId);
+      setCurrentIssueIndex(targetIdx >= 0 ? targetIdx : 0);
+      setReviewCompleted(false);
+    } else if (currentIssueIndex >= nextActionable.length) {
+      setCurrentIssueIndex(0);
+    }
+  };
+
   useEffect(() => {
-    fetchQualityProfile();
+    fetchQualityProfileWithKey();
     fetchAuditHistory();
   }, [inspection.dataset_id, inspection.working_hash]);
 
-  const currentIssue: QualityIssue | undefined = qualityIssues[currentIssueIndex];
+  const handleKeyColumnChange = (newKey: string) => {
+    setSelectedKeyColumn(newKey);
+    resetIssueTransientState();
+    setReviewCompleted(false);
+    fetchQualityProfileWithKey(newKey);
+  };
 
-  useEffect(() => {
-    if (currentIssue && currentIssue.recommended_actions?.length > 0) {
-      setSelectedAction(currentIssue.recommended_actions[0]);
-      setCustomParamValue("");
-      setPreviewData(null);
-      setActionError(null);
+  const findNextPendingActionable = (justHandledId: string): { index: number; id: string } | null => {
+    const forward = actionableIssues.findIndex(
+      (issue, idx) =>
+        idx > safeCurrentIndex &&
+        issue.id !== justHandledId &&
+        (issueStatuses[issue.id] || "pending") === "pending"
+    );
+    if (forward >= 0) {
+      return { index: forward, id: actionableIssues[forward].id };
     }
-  }, [currentIssueIndex, qualityIssues]);
+    const earlier = actionableIssues.findIndex(
+      (issue) =>
+        issue.id !== justHandledId &&
+        (issueStatuses[issue.id] || "pending") === "pending"
+    );
+    if (earlier >= 0) {
+      return { index: earlier, id: actionableIssues[earlier].id };
+    }
+    return null;
+  };
 
-  // Request preview without mutating dataset
-  const handleRequestPreview = async (actionItem?: CleaningAction) => {
-    const act = actionItem || selectedAction;
-    if (!act) return;
+  // Direct 1-click cleaning: selecting a solution cleans the data immediately
+  const handleSelectAndApplySolution = async (act: CleaningAction, customVal?: string) => {
+    if (!currentIssue || applyingActionKey) return;
 
+    const actionKey = `${act.action}:${JSON.stringify(act.params)}`;
+    setApplyingActionKey(actionKey);
     setActionError(null);
     setActionSuccessMessage(null);
-    setIsPreviewLoading(true);
 
     const params = { ...act.params };
-    if (act.action === "fill_null" && params.method === "constant" && customParamValue.trim() !== "") {
-      params.value = customParamValue.trim();
+    if (act.action === "fill_null" && params.method === "constant" && customVal !== undefined) {
+      params.value = customVal.trim();
     }
 
+    try {
+      const resp = await fetch(`${API_BASE_URL}/api/datasets/${inspection.dataset_id}/clean/apply`, {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({
+          action: act.action,
+          params,
+          approved: true
+        })
+      });
+
+      if (resp.ok) {
+        const updatedData: InspectionResponse = await resp.json();
+        lastResolvedIdsRef.current.push([currentIssue.id]);
+        setIssueStatuses((prev) => ({ ...prev, [currentIssue.id]: "resolved" }));
+        const next = findNextPendingActionable(currentIssue.id);
+        pendingTargetIdRef.current = next ? next.id : "__DONE__";
+        resetIssueTransientState();
+        setActionSuccessMessage(
+          `✓ ${formatActionLabel(act)} applied (${updatedData.affected_row_count ?? currentIssue.affected_count} rows updated).`
+        );
+        onUpdateInspection(updatedData);
+        fetchAuditHistory();
+      } else {
+        const errJson = await resp.json();
+        setActionError(errJson.detail || "Could not apply this fix.");
+      }
+    } catch (err: any) {
+      setActionError(`Connection error: ${err.message}`);
+    } finally {
+      setApplyingActionKey(null);
+    }
+  };
+
+  const handleLeaveAsIs = () => {
+    if (!currentIssue) return;
+    setIssueStatuses((prev) => ({ ...prev, [currentIssue.id]: "skipped" }));
+    resetIssueTransientState();
+    const next = findNextPendingActionable(currentIssue.id);
+    if (next) {
+      setCurrentIssueIndex(next.index);
+    } else {
+      setReviewCompleted(true);
+    }
+  };
+
+  const handleOptionalPreview = async (act: CleaningAction) => {
+    const actKey = `${act.action}:${JSON.stringify(act.params)}`;
+    const currPreviewKey = previewedAction
+      ? `${previewedAction.action}:${JSON.stringify(previewedAction.params)}`
+      : null;
+    if (previewData && currPreviewKey === actKey) {
+      setPreviewData(null);
+      setPreviewedAction(null);
+      return;
+    }
+
+    setActionError(null);
+    setIsPreviewLoading(true);
     try {
       const resp = await fetch(`${API_BASE_URL}/api/datasets/${inspection.dataset_id}/clean/preview`, {
         method: "POST",
         headers: { "Content-Type": "application/json" },
         body: JSON.stringify({
           action: act.action,
-          params: params
+          params: act.params
         })
       });
-
       if (resp.ok) {
         const data: CleaningPreviewResponse = await resp.json();
         setPreviewData(data);
+        setPreviewedAction(act);
       } else {
         const errJson = await resp.json();
-        setActionError(errJson.detail || "Failed to generate preview.");
+        setActionError(errJson.detail || "Failed to load preview.");
       }
     } catch (err: any) {
       setActionError(`Connection error: ${err.message}`);
@@ -206,91 +404,80 @@ export const InspectionView: React.FC<InspectionViewProps> = ({
     }
   };
 
-  // Cancel preview without changing dataset
-  const handleCancelPreview = () => {
-    setPreviewData(null);
-    setActionError(null);
+  const handleSolutionCardClick = (act: CleaningAction) => {
+    if (Boolean(applyingActionKey) || isAutoFixing) return;
+    if (act.is_destructive) {
+      setPendingDestructiveAction(act);
+      return;
+    }
+    handleSelectAndApplySolution(act);
   };
 
-  // Explicit approval to apply transformation
-  const handleConfirmAndApply = async () => {
-    if (!selectedAction) return;
+  const handleAutoFixSafeIssues = async () => {
+    if (safeAutoFixIssues.length === 0) return;
 
-    setIsApplying(true);
+    setIsAutoFixing(true);
     setActionError(null);
+    setActionSuccessMessage(null);
 
-    const params = { ...selectedAction.params };
-    if (selectedAction.action === "fill_null" && params.method === "constant" && customParamValue.trim() !== "") {
-      params.value = customParamValue.trim();
-    }
+    let appliedCount = 0;
+    let latestInspection: InspectionResponse | null = null;
+    const resolvedIds: string[] = [];
 
     try {
-      const resp = await fetch(`${API_BASE_URL}/api/datasets/${inspection.dataset_id}/clean/apply`, {
-        method: "POST",
-        headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({
-          action: selectedAction.action,
-          params: params,
-          approved: true // Explicit user approval
-        })
-      });
+      for (const issue of safeAutoFixIssues) {
+        const act = issue.recommended_actions[0];
+        const resp = await fetch(`${API_BASE_URL}/api/datasets/${inspection.dataset_id}/clean/apply`, {
+          method: "POST",
+          headers: { "Content-Type": "application/json" },
+          body: JSON.stringify({
+            action: act.action,
+            params: { ...act.params },
+            approved: true
+          })
+        });
+        if (!resp.ok) {
+          const errJson = await resp.json();
+          setActionError(errJson.detail || `Stopped at "${issue.title}".`);
+          break;
+        }
+        latestInspection = await resp.json();
+        appliedCount += 1;
+        resolvedIds.push(issue.id);
+      }
 
-      if (resp.ok) {
-        const updatedData: InspectionResponse = await resp.json();
-        setActionSuccessMessage(
-          `Operation successfully applied: ${updatedData.operation_summary || "Transformation completed."} (State ${updatedData.state_index})`
+      if (resolvedIds.length > 0) {
+        resolvedIds.forEach((id) => lastResolvedIdsRef.current.push([id]));
+        setIssueStatuses((prev) => {
+          const next = { ...prev };
+          resolvedIds.forEach((id) => {
+            next[id] = "resolved";
+          });
+          return next;
+        });
+      }
+
+      if (latestInspection) {
+        const remaining = actionableIssues.filter(
+          (issue) =>
+            !resolvedIds.includes(issue.id) &&
+            (issueStatuses[issue.id] || "pending") === "pending"
         );
-
-        if (currentIssue) {
-          setIssueStatuses((prev) => ({ ...prev, [currentIssue.id]: "resolved" }));
-        }
-
-        onUpdateInspection(updatedData);
-        setPreviewData(null);
+        pendingTargetIdRef.current = remaining.length > 0 ? remaining[0].id : "__DONE__";
+        resetIssueTransientState();
+        onUpdateInspection(latestInspection);
         fetchAuditHistory();
-
-        // Advance to next pending issue if available
-        if (currentIssueIndex < qualityIssues.length - 1) {
-          setCurrentIssueIndex(currentIssueIndex + 1);
-        } else {
-          setCleaningSubView("final");
-        }
-      } else {
-        const errJson = await resp.json();
-        setActionError(errJson.detail || "Failed to apply transformation.");
+        setActionSuccessMessage(
+          `✓ Fixed ${appliedCount} formatting issue${appliedCount === 1 ? "" : "s"} automatically.`
+        );
       }
     } catch (err: any) {
       setActionError(`Connection error: ${err.message}`);
     } finally {
-      setIsApplying(false);
+      setIsAutoFixing(false);
     }
   };
 
-  // Skip or defer current issue
-  const handleSkipIssue = () => {
-    if (!currentIssue) return;
-    setIssueStatuses((prev) => ({ ...prev, [currentIssue.id]: "skipped" }));
-    setPreviewData(null);
-    if (currentIssueIndex < qualityIssues.length - 1) {
-      setCurrentIssueIndex(currentIssueIndex + 1);
-    } else {
-      setCleaningSubView("final");
-    }
-  };
-
-  // Reject / Keep As-Is
-  const handleRejectIssue = () => {
-    if (!currentIssue) return;
-    setIssueStatuses((prev) => ({ ...prev, [currentIssue.id]: "rejected" }));
-    setPreviewData(null);
-    if (currentIssueIndex < qualityIssues.length - 1) {
-      setCurrentIssueIndex(currentIssueIndex + 1);
-    } else {
-      setCleaningSubView("final");
-    }
-  };
-
-  // Undo last operation
   const handleUndo = async () => {
     if (stateIndex <= 0) return;
 
@@ -302,11 +489,23 @@ export const InspectionView: React.FC<InspectionViewProps> = ({
       const resp = await fetch(`${API_BASE_URL}/api/datasets/${inspection.dataset_id}/undo`, {
         method: "POST"
       });
-
       if (resp.ok) {
         const restoredData: InspectionResponse = await resp.json();
+        const undoneIds = lastResolvedIdsRef.current.pop() || [];
+        if (undoneIds.length > 0) {
+          setIssueStatuses((prev) => {
+            const next = { ...prev };
+            undoneIds.forEach((id) => {
+              next[id] = "pending";
+            });
+            return next;
+          });
+          pendingTargetIdRef.current = undoneIds[0];
+        }
+        resetIssueTransientState();
+        setReviewCompleted(false);
         setActionSuccessMessage(
-          `Undo successful: Reverted from State ${stateIndex} to State ${restoredData.state_index}. Previous logical fingerprint verified.`
+          `↺ Undid last change (${restoredData.state_index === 0 ? "back to Original File" : `${restoredData.state_index} fix(es) remaining`}).`
         );
         onUpdateInspection(restoredData);
         fetchAuditHistory();
@@ -321,75 +520,36 @@ export const InspectionView: React.FC<InspectionViewProps> = ({
     }
   };
 
-  // Progress metrics
-  const totalIssuesCount = qualityIssues.length;
-  const confirmedIssues = qualityIssues.filter((i) => i.severity === "confirmed_issue");
-  const potentialAnomalies = qualityIssues.filter((i) => i.severity === "potential_anomaly");
-
-  const resolvedCount = Object.values(issueStatuses).filter((s) => s === "resolved").length;
-  const skippedCount = Object.values(issueStatuses).filter((s) => s === "skipped").length;
-  const rejectedCount = Object.values(issueStatuses).filter((s) => s === "rejected").length;
-  const pendingCount = Math.max(0, totalIssuesCount - (resolvedCount + skippedCount + rejectedCount));
-  const progressPercent = totalIssuesCount > 0 ? Math.round(((resolvedCount + skippedCount + rejectedCount) / totalIssuesCount) * 100) : 100;
-
-  const totalCells = inspection.row_count * inspection.column_count;
-  const totalMissing = inspection.columns.reduce((sum, col) => sum + col.null_count, 0);
-  const totalMissingPct = totalCells > 0 ? ((totalMissing / totalCells) * 100).toFixed(1) : "0.0";
-
-  const duplicateKeyIssue = qualityIssues.find((i) => i.category === "duplicate_key");
-  const exactDuplicateIssue = qualityIssues.find((i) => i.category === "duplicate_rows");
-
   return (
     <div className="inspection-view">
-      {/* Header bar */}
+      {/* Single Clean Header Bar */}
       <div className="inspection-header">
         <div>
           <div style={{ display: "flex", alignItems: "center", gap: "0.75rem", marginBottom: "0.35rem" }}>
             <h2 className="dataset-title">{inspection.dataset_name}</h2>
             <span className="badge badge-secure">
-              State {stateIndex} {stateIndex === 0 ? "Initial Ingestion" : "Active Working Copy"}
+              {stateIndex === 0 ? "Original File" : `${stateIndex} Fix${stateIndex === 1 ? "" : "es"} Applied`}
             </span>
-            {inspection.epoch_index && (
-              <span className="badge badge-phase">Epoch {inspection.epoch_index}</span>
-            )}
           </div>
           <div style={{ display: "flex", gap: "0.75rem", alignItems: "center", flexWrap: "wrap" }}>
-            <span className="meta-pill">Original: {inspection.original_filename}</span>
-            <span className="meta-pill">ID: {inspection.dataset_id.slice(0, 8)}...</span>
-            <span className="meta-pill">{inspection.row_count.toLocaleString()} rows × {inspection.column_count} cols</span>
+            <span className="meta-pill">
+              {inspection.row_count.toLocaleString()} rows × {inspection.column_count} columns
+            </span>
+            <span style={{ fontSize: "0.8rem", color: "var(--text-secondary)" }}>
+              Your original file is never modified — you can undo anytime.
+            </span>
           </div>
         </div>
 
-        <div style={{ display: "flex", gap: "0.75rem", alignItems: "center" }}>
-          <button
-            className="btn btn-secondary"
-            onClick={() => handleDownloadCleanedReport("xlsx")}
-            title="Download updated report as an Excel spreadsheet (.xlsx)"
-            style={{ display: "inline-flex", alignItems: "center", gap: "0.4rem" }}
-          >
-            <span>📥 Download Cleaned Excel</span>
-          </button>
+        <div style={{ display: "flex", gap: "0.65rem", alignItems: "center", flexWrap: "wrap" }}>
           {stateIndex > 0 && (
             <button
               className="btn btn-secondary"
               onClick={handleUndo}
               disabled={isUndoing}
-              title="Revert working file to previous verified checkpoint"
+              title="Undo the most recent cleaning change"
             >
-              {isUndoing ? "Reverting..." : "↺ Undo Last Change"}
-            </button>
-          )}
-          {pendingCount === 0 && (
-            <button
-              id="header-confirm-readiness-btn"
-              className="btn btn-primary"
-              onClick={() => {
-                if (onConfirmReadiness) onConfirmReadiness();
-              }}
-              style={{ background: "var(--accent-emerald)", fontWeight: 700 }}
-              title="Dataset is ready. Proceed to Theme Selection."
-            >
-              ✓ Confirm Readiness →
+              {isUndoing ? "Undoing..." : "↺ Undo"}
             </button>
           )}
           {onSaveDraftAndExit && (
@@ -402,24 +562,48 @@ export const InspectionView: React.FC<InspectionViewProps> = ({
                 color: "#f59e0b",
                 fontWeight: 600,
               }}
-              title="Save current cleaning & inspection progress as draft and return to Home"
             >
-              💾 Save Draft & Exit
+              💾 Save & Exit
             </button>
           )}
           <button className="btn btn-secondary" onClick={onReset}>
-            Upload Another Dataset
+            Upload New File
+          </button>
+          <button
+            type="button"
+            className="btn btn-secondary"
+            style={{ fontSize: "0.82rem", padding: "0.55rem 0.9rem" }}
+            onClick={() => {
+              const next = !showAdvanced;
+              setShowAdvanced(next);
+              if (!next) setActiveTab("cleaning");
+            }}
+          >
+            {showAdvanced ? "Hide Details" : "Details & Export"}
           </button>
         </div>
       </div>
 
       {/* Notifications */}
       {actionSuccessMessage && (
-        <div className="alert-banner alert-success">
-          <svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2">
-            <polyline points="20 6 9 17 4 12" />
-          </svg>
-          <div>{actionSuccessMessage}</div>
+        <div className="alert-banner alert-success" style={{ justifyContent: "space-between", alignItems: "center" }}>
+          <div style={{ display: "flex", alignItems: "center", gap: "0.6rem" }}>
+            <svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2">
+              <polyline points="20 6 9 17 4 12" />
+            </svg>
+            <span>{actionSuccessMessage}</span>
+          </div>
+          {stateIndex > 0 && (
+            <button
+              type="button"
+              className="btn btn-secondary"
+              style={{ fontSize: "0.78rem", padding: "0.3rem 0.7rem" }}
+              onClick={handleUndo}
+              disabled={isUndoing}
+            >
+              ↺ Undo
+            </button>
+          )}
         </div>
       )}
 
@@ -431,1003 +615,505 @@ export const InspectionView: React.FC<InspectionViewProps> = ({
             <line x1="12" y1="16" x2="12.01" y2="16" />
           </svg>
           <div>
-            <strong>Error:</strong> {actionError}
+            <strong>Could not apply:</strong> {actionError}
           </div>
         </div>
       )}
 
-      {/* Primary Navigation Tabs */}
-      <div className="view-tabs">
-        <button
-          className={`view-tab ${activeTab === "cleaning" ? "active" : ""}`}
-          onClick={() => setActiveTab("cleaning")}
-        >
-          <span>Data Quality & Cleaning</span>
-          {totalIssuesCount > 0 && (
-            <span className="tab-badge">
-              {pendingCount > 0 ? `${pendingCount} Pending` : "Complete"}
-            </span>
-          )}
-        </button>
-
-        <button
-          className={`view-tab ${activeTab === "explorer" ? "active" : ""}`}
-          onClick={() => setActiveTab("explorer")}
-        >
-          <span>Data & Schema Explorer</span>
-          <span className="tab-badge">{inspection.column_count} Columns</span>
-        </button>
-
-        <button
-          className={`view-tab ${activeTab === "history" ? "active" : ""}`}
-          onClick={() => {
-            setActiveTab("history");
-            fetchAuditHistory();
-          }}
-        >
-          <span>Audit Trail & Recovery</span>
-          <span className="tab-badge">{historyItems.length} Operations</span>
-        </button>
-      </div>
-
-      {/* TAB 1: DATA QUALITY & CLEANING */}
-      {activeTab === "cleaning" && (
-        <div>
-          {/* Sub-navigation inside Quality & Cleaning */}
-          <div style={{ display: "flex", gap: "0.5rem", marginBottom: "1.25rem" }}>
+      {/* Optional Advanced Tabs (hidden by default so cleaning stays distraction-free) */}
+      {showAdvanced && (
+        <div className="view-tabs" style={{ justifyContent: "space-between", alignItems: "center", flexWrap: "wrap" }}>
+          <div style={{ display: "flex", gap: "0.5rem" }}>
             <button
-              className={`btn ${cleaningSubView === "overview" ? "btn-primary" : "btn-secondary"}`}
-              style={{ fontSize: "0.85rem", padding: "0.45rem 1rem" }}
-              onClick={() => setCleaningSubView("overview")}
+              className={`view-tab ${activeTab === "cleaning" ? "active" : ""}`}
+              onClick={() => setActiveTab("cleaning")}
             >
-              📊 Screen A — Quality Overview
+              <span>Data Cleaning</span>
             </button>
             <button
-              className={`btn ${cleaningSubView === "guided" ? "btn-primary" : "btn-secondary"}`}
-              style={{ fontSize: "0.85rem", padding: "0.45rem 1rem" }}
-              onClick={() => setCleaningSubView("guided")}
+              className={`view-tab ${activeTab === "explorer" ? "active" : ""}`}
+              onClick={() => setActiveTab("explorer")}
             >
-              ⚡ Screen B & C — Guided Issue Review {pendingCount > 0 ? `(${pendingCount} Pending)` : ""}
+              <span>Raw Data & Columns</span>
+              <span className="tab-badge">{inspection.column_count}</span>
             </button>
             <button
-              className={`btn ${cleaningSubView === "final" ? "btn-primary" : "btn-secondary"}`}
-              style={{ fontSize: "0.85rem", padding: "0.45rem 1rem" }}
-              onClick={() => setCleaningSubView("final")}
+              className={`view-tab ${activeTab === "history" ? "active" : ""}`}
+              onClick={() => {
+                setActiveTab("history");
+                fetchAuditHistory();
+              }}
             >
-              ★ Step 8 — Final Readiness Review
+              <span>Change History</span>
+              <span className="tab-badge">{historyItems.length}</span>
             </button>
           </div>
 
-          {/* SCREEN A: QUALITY OVERVIEW */}
-          {cleaningSubView === "overview" && (
-            <div>
-              {/* Unique Identifier Configuration for Accurate Duplicate Detection */}
-              <div className="unique-identifier-card">
-                <div className="unique-identifier-header">
-                  <div>
-                    <div style={{ display: "flex", alignItems: "center", gap: "0.6rem", marginBottom: "0.35rem" }}>
-                      <span className="badge badge-phase" style={{ fontSize: "0.75rem" }}>
-                        🔑 Step 1: Duplicate Detection Key
-                      </span>
-                      <h3 style={{ fontSize: "1.18rem", fontWeight: 700, margin: 0 }}>
-                        Which column is the unique identifier in your sheet?
-                      </h3>
-                    </div>
-                    <p style={{ fontSize: "0.85rem", color: "var(--text-secondary)", margin: 0 }}>
-                      Specify the primary unique identifier column in this sheet. Any rows sharing the same identifier will be detected and reported as duplicate errors.
-                    </p>
-                  </div>
+          <div style={{ display: "flex", gap: "0.5rem", marginBottom: "0.25rem" }}>
+            <button
+              type="button"
+              className="btn btn-secondary"
+              style={{ fontSize: "0.8rem", padding: "0.35rem 0.85rem" }}
+              onClick={() => handleDownloadCleanedReport("xlsx")}
+            >
+              📥 Export Excel (.xlsx)
+            </button>
+            <button
+              type="button"
+              className="btn btn-secondary"
+              style={{ fontSize: "0.8rem", padding: "0.35rem 0.85rem" }}
+              onClick={() => handleDownloadCleanedReport("csv")}
+            >
+              📄 Export CSV
+            </button>
+          </div>
+        </div>
+      )}
 
-                  <div style={{ display: "flex", alignItems: "center", gap: "0.6rem" }}>
-                    <label style={{ fontSize: "0.85rem", color: "var(--text-secondary)", fontWeight: 600 }}>
-                      Identifier Column:
-                    </label>
-                    <select
-                      className="input"
-                      style={{ padding: "0.45rem 0.8rem", fontSize: "0.85rem", width: "auto", minWidth: "200px" }}
-                      value={selectedKeyColumn}
-                      onChange={(e) => handleKeyColumnChange(e.target.value)}
-                    >
-                      <option value="">-- None (Exact Full-Row Match) --</option>
-                      {candidateKeyColumns.map((col) => (
-                        <option key={col} value={col}>
-                          {col} {col.toLowerCase().endsWith("id") || col.toLowerCase().endsWith("_id") || col.toLowerCase().endsWith("code") || col.toLowerCase().endsWith("number") || col.toLowerCase().endsWith("key") ? "★ (Detected Key)" : ""}
-                        </option>
-                      ))}
-                    </select>
-                  </div>
-                </div>
-
-                {/* Candidate key quick-select pills */}
-                {candidateKeyColumns.length > 0 && (
-                  <div style={{ display: "flex", alignItems: "center", gap: "0.5rem", flexWrap: "wrap", marginBottom: "1rem" }}>
-                    <span style={{ fontSize: "0.78rem", color: "var(--text-muted)", textTransform: "uppercase", fontWeight: 600 }}>
-                      Suggested Key Columns:
-                    </span>
-                    {candidateKeyColumns.slice(0, 5).map((col) => {
-                      const isSelected = selectedKeyColumn === col;
-                      const isProbableKey = col.toLowerCase().endsWith("id") || col.toLowerCase().endsWith("_id") || col.toLowerCase().endsWith("code") || col.toLowerCase().endsWith("number") || col.toLowerCase().endsWith("key");
-                      return (
-                        <button
-                          key={col}
-                          type="button"
-                          className={`key-pill-button ${isSelected ? "active" : ""}`}
-                          onClick={() => handleKeyColumnChange(isSelected ? "" : col)}
-                        >
-                          <span>{col}</span>
-                          {isProbableKey && (
-                            <span className="key-pill-tag">Detected Key</span>
-                          )}
-                        </button>
-                      );
-                    })}
-                    {selectedKeyColumn && (
-                      <button
-                        type="button"
-                        className="btn btn-secondary"
-                        style={{ fontSize: "0.75rem", padding: "0.3rem 0.65rem" }}
-                        onClick={() => handleKeyColumnChange("")}
-                      >
-                        ✕ Clear Key (Full Row Match)
-                      </button>
-                    )}
-                  </div>
-                )}
-
-                {/* Live Duplicate Scan Feedback Banner */}
-                {selectedKeyColumn ? (
-                  duplicateKeyIssue ? (
-                    <div
-                      className="alert-banner alert-error"
-                      style={{ margin: 0, padding: "0.85rem 1.15rem", display: "flex", justifyContent: "space-between", alignItems: "center", flexWrap: "wrap", gap: "0.75rem" }}
-                    >
-                      <div style={{ display: "flex", alignItems: "center", gap: "0.6rem" }}>
-                        <svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2">
-                          <circle cx="12" cy="12" r="10" />
-                          <line x1="12" y1="8" x2="12" y2="12" />
-                          <line x1="12" y1="16" x2="12.01" y2="16" />
-                        </svg>
-                        <div>
-                          <strong>Duplicate Error Detected:</strong> Found <strong>{duplicateKeyIssue.affected_count.toLocaleString()} duplicate record(s)</strong> sharing the same Unique Identifier <code>{selectedKeyColumn}</code>.
-                        </div>
-                      </div>
-                      <button
-                        className="btn btn-primary"
-                        style={{ fontSize: "0.8rem", padding: "0.4rem 0.85rem", whiteSpace: "nowrap" }}
-                        onClick={() => {
-                          const idx = qualityIssues.findIndex((i) => i.id === duplicateKeyIssue.id);
-                          if (idx >= 0) setCurrentIssueIndex(idx);
-                          setCleaningSubView("guided");
-                        }}
-                      >
-                        Review & Deduplicate ({duplicateKeyIssue.affected_count} records) →
-                      </button>
-                    </div>
-                  ) : (
-                    <div
-                      className="alert-banner alert-success"
-                      style={{ margin: 0, padding: "0.85rem 1.15rem" }}
-                    >
-                      <svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2">
-                        <polyline points="20 6 9 17 4 12" />
-                      </svg>
-                      <div>
-                        <strong>Verified Unique Key:</strong> Zero duplicate entries found for Unique Identifier <code>{selectedKeyColumn}</code> (All {inspection.row_count.toLocaleString()} rows uniquely identified).
-                      </div>
-                    </div>
-                  )
-                ) : (
-                  <div
-                    style={{
-                      background: "rgba(148, 163, 184, 0.08)",
-                      border: "1px dashed var(--border-subtle)",
-                      borderRadius: "var(--radius-sm)",
-                      padding: "0.85rem 1.15rem",
-                      display: "flex",
-                      alignItems: "center",
-                      justifyContent: "space-between",
-                      flexWrap: "wrap",
-                      gap: "0.75rem"
-                    }}
-                  >
-                    <span style={{ fontSize: "0.85rem", color: "var(--text-secondary)" }}>
-                      💡 <em>No unique identifier designated yet. Exact duplicate rows are currently evaluated across all columns ({exactDuplicateIssue ? `${exactDuplicateIssue.affected_count} duplicate rows found` : "0 duplicate rows"}).</em>
-                    </span>
-                    {candidateKeyColumns.length > 0 && (
-                      <button
-                        className="btn btn-secondary"
-                        style={{ fontSize: "0.8rem", padding: "0.35rem 0.8rem" }}
-                        onClick={() => handleKeyColumnChange(candidateKeyColumns[0])}
-                      >
-                        Set "{candidateKeyColumns[0]}" as Unique Identifier
-                      </button>
-                    )}
-                  </div>
-                )}
-              </div>
-
-              {/* Primary Metric KPI Cards */}
-              <div className="stat-grid" style={{ marginBottom: "1.5rem" }}>
-                <div className="stat-card">
-                  <span className="stat-label">Total Verified Rows</span>
-                  <span className="stat-value">{inspection.row_count.toLocaleString()}</span>
-                  <span className="stat-subtext">Working dataset records</span>
-                </div>
-
-                <div className="stat-card">
-                  <span className="stat-label">Confirmed Issues</span>
-                  <span className="stat-value" style={{ color: confirmedIssues.length > 0 ? "var(--accent-rose)" : "var(--accent-emerald)" }}>
-                    {confirmedIssues.length}
-                  </span>
-                  <span className="stat-subtext">Definite errors requiring resolution</span>
-                </div>
-
-                <div className="stat-card">
-                  <span className="stat-label">Potential Anomalies</span>
-                  <span className="stat-value" style={{ color: potentialAnomalies.length > 0 ? "var(--accent-amber)" : "var(--accent-emerald)" }}>
-                    {potentialAnomalies.length}
-                  </span>
-                  <span className="stat-subtext">Require domain review & confirmation</span>
-                </div>
-
-                <div className="stat-card">
-                  <span className="stat-label">Missing Values</span>
-                  <span className="stat-value" style={{ color: totalMissing > 0 ? "var(--accent-amber)" : "var(--accent-emerald)" }}>
-                    {totalMissing.toLocaleString()}
-                  </span>
-                  <span className="stat-subtext">{totalMissingPct}% of total cells null/blank</span>
-                </div>
-              </div>
-
-              {/* High-Impact Problems Card */}
-              <div className="card" style={{ marginBottom: "1.5rem" }}>
-                <div style={{ display: "flex", justifyContent: "space-between", alignItems: "center", marginBottom: "1rem" }}>
-                  <div>
-                    <h3 style={{ fontSize: "1.2rem", fontWeight: 700 }}>
-                      High-Priority Quality Findings
-                    </h3>
-                    <p style={{ fontSize: "0.85rem", color: "var(--text-secondary)", marginTop: "0.2rem" }}>
-                      Issues prioritized by their potential impact on downstream aggregations, join keys, and KPI calculations.
-                    </p>
-                  </div>
-
-                  {totalIssuesCount > 0 && (
-                    <button
-                      className="btn btn-primary"
-                      onClick={() => setCleaningSubView("guided")}
-                    >
-                      Begin Guided Review ({pendingCount} Pending) →
-                    </button>
-                  )}
-                </div>
-
-                {totalIssuesCount === 0 ? (
-                  <div style={{ padding: "2rem", textAlign: "center", background: "rgba(16,185,129,0.05)", borderRadius: "var(--radius-md)", border: "1px solid rgba(16,185,129,0.2)" }}>
-                    <span style={{ color: "var(--accent-emerald)", fontWeight: 700, fontSize: "1.1rem" }}>✓ Zero Critical Quality Issues Detected</span>
-                    <p style={{ fontSize: "0.85rem", color: "var(--text-secondary)", marginTop: "0.3rem" }}>
-                      Dataset contains no duplicate rows, abnormal null distributions, or unformatted numeric values.
-                    </p>
-                    <button
-                      id="zero-issues-confirm-readiness-btn"
-                      className="btn btn-primary"
-                      onClick={() => {
-                        if (onConfirmReadiness) onConfirmReadiness();
-                      }}
-                      style={{ background: "var(--accent-emerald)", fontWeight: 700, marginTop: "1rem" }}
-                    >
-                      ✓ Confirm Readiness & Choose Theme →
-                    </button>
-                  </div>
-                ) : (
-                  <div style={{ display: "flex", flexDirection: "column", gap: "0.75rem" }}>
-                    {qualityIssues.map((issue, idx) => {
-                      const isConfirmed = issue.severity === "confirmed_issue";
-                      const st = issueStatuses[issue.id] || "pending";
-                      return (
-                        <div
-                          key={issue.id}
-                          style={{
-                            display: "flex",
-                            justifyContent: "space-between",
-                            alignItems: "center",
-                            background: "var(--bg-input)",
-                            padding: "1rem 1.25rem",
-                            borderRadius: "var(--radius-md)",
-                            border: `1px solid ${isConfirmed ? "rgba(244, 63, 94, 0.3)" : "rgba(245, 158, 11, 0.3)"}`
-                          }}
-                        >
-                          <div>
-                            <div style={{ display: "flex", alignItems: "center", gap: "0.6rem" }}>
-                              <span
-                                className="badge"
-                                style={{
-                                  background: isConfirmed ? "rgba(244, 63, 94, 0.15)" : "rgba(245, 158, 11, 0.15)",
-                                  color: isConfirmed ? "#fda4af" : "#fcd34d"
-                                }}
-                              >
-                                {isConfirmed ? "Confirmed Issue" : "Potential Anomaly"}
-                              </span>
-                              <h4 style={{ fontSize: "0.98rem", fontWeight: 600 }}>{issue.title}</h4>
-                              <span style={{ fontSize: "0.8rem", color: "var(--text-muted)" }}>
-                                ({issue.affected_count.toLocaleString()} affected)
-                              </span>
-                            </div>
-                            <p style={{ fontSize: "0.85rem", color: "var(--text-secondary)", marginTop: "0.25rem" }}>
-                              {issue.why_it_matters || issue.description}
-                            </p>
-                          </div>
-
-                          <div style={{ display: "flex", alignItems: "center", gap: "0.75rem" }}>
-                            <span
-                              className="badge"
-                              style={{
-                                background:
-                                  st === "resolved" ? "rgba(16, 185, 129, 0.15)" : st === "pending" ? "rgba(245, 158, 11, 0.15)" : "rgba(148, 163, 184, 0.15)",
-                                color: st === "resolved" ? "#6ee7b7" : st === "pending" ? "#fcd34d" : "#cbd5e1"
-                              }}
-                            >
-                              {st.toUpperCase()}
-                            </span>
-                            <button
-                              className="btn btn-secondary"
-                              style={{ fontSize: "0.78rem", padding: "0.35rem 0.75rem" }}
-                              onClick={() => {
-                                setCurrentIssueIndex(idx);
-                                setCleaningSubView("guided");
-                              }}
-                            >
-                              Review Issue →
-                            </button>
-                          </div>
-                        </div>
-                      );
-                    })}
-                  </div>
-                )}
-              </div>
-
-              {/* Transparent Profiling Disclosures: Checks Performed vs Not Performed */}
-              <div style={{ display: "grid", gridTemplateColumns: "repeat(auto-fit, minmax(350px, 1fr))", gap: "1.5rem" }}>
-                <div className="card">
-                  <h4 style={{ fontSize: "0.95rem", fontWeight: 700, color: "var(--accent-emerald)", marginBottom: "0.75rem", display: "flex", alignItems: "center", gap: "0.5rem" }}>
-                    <span>✓ Automated Validation Checks Performed</span>
-                  </h4>
-                  <ul style={{ listStyle: "none", display: "flex", flexDirection: "column", gap: "0.4rem" }}>
-                    {checksPerformed.map((chk, cIdx) => (
-                      <li key={cIdx} style={{ fontSize: "0.82rem", color: "var(--text-secondary)", display: "flex", alignItems: "center", gap: "0.5rem" }}>
-                        <span style={{ color: "var(--accent-emerald)" }}>•</span>
-                        <span>{chk}</span>
-                      </li>
-                    ))}
-                  </ul>
-                </div>
-
-                <div className="card">
-                  <h4 style={{ fontSize: "0.95rem", fontWeight: 700, color: "var(--accent-amber)", marginBottom: "0.75rem", display: "flex", alignItems: "center", gap: "0.5rem" }}>
-                    <span>⚠️ Checks Not Performed & Known Limitations</span>
-                  </h4>
-                  <div style={{ marginBottom: "0.75rem" }}>
-                    <span style={{ fontSize: "0.78rem", color: "var(--text-muted)", textTransform: "uppercase", fontWeight: 600 }}>
-                      Checks Not Applicable / Skipped:
-                    </span>
-                    <ul style={{ listStyle: "none", display: "flex", flexDirection: "column", gap: "0.4rem", marginTop: "0.3rem" }}>
-                      {checksNotPerformed.map((chk, cIdx) => (
-                        <li key={cIdx} style={{ fontSize: "0.82rem", color: "var(--text-secondary)", display: "flex", alignItems: "center", gap: "0.5rem" }}>
-                          <span style={{ color: "var(--accent-amber)" }}>•</span>
-                          <span>{chk}</span>
-                        </li>
-                      ))}
-                    </ul>
-                  </div>
-
-                  <div>
-                    <span style={{ fontSize: "0.78rem", color: "var(--text-muted)", textTransform: "uppercase", fontWeight: 600 }}>
-                      System Limitations:
-                    </span>
-                    <ul style={{ listStyle: "none", display: "flex", flexDirection: "column", gap: "0.4rem", marginTop: "0.3rem" }}>
-                      {profilingLimitations.map((lim, lIdx) => (
-                        <li key={lIdx} style={{ fontSize: "0.82rem", color: "var(--text-secondary)", display: "flex", alignItems: "center", gap: "0.5rem" }}>
-                          <span style={{ color: "var(--text-muted)" }}>•</span>
-                          <span>{lim}</span>
-                        </li>
-                      ))}
-                    </ul>
-                  </div>
-                </div>
-              </div>
+      {/* MAIN CLEANING FLOW */}
+      {activeTab === "cleaning" && (
+        <div>
+          {!hasLoadedProfile && isLoadingIssues ? (
+            <div className="guided-box" style={{ textAlign: "center", padding: "3rem 2rem" }}>
+              <h3 style={{ fontSize: "1.2rem", fontWeight: 700, marginBottom: "0.4rem" }}>
+                Checking your file...
+              </h3>
+              <p style={{ fontSize: "0.9rem", color: "var(--text-secondary)" }}>
+                Looking for duplicate rows, blank cells, and formatting issues.
+              </p>
             </div>
-          )}
-
-          {/* SCREEN B & C: GUIDED ISSUE REVIEW & CLARIFICATION */}
-          {cleaningSubView === "guided" && (
-            <div>
-              {/* Wizard Progress Card */}
-              <div className="wizard-progress-card">
-                <div style={{ display: "flex", justifyContent: "space-between", alignItems: "center", flexWrap: "wrap", gap: "0.75rem" }}>
-                  <div>
-                    <h3 style={{ fontSize: "1.1rem", fontWeight: 700 }}>
-                      Guided Issue Review & Safe Decisions
-                    </h3>
-                    <p style={{ fontSize: "0.85rem", color: "var(--text-secondary)", marginTop: "0.15rem" }}>
-                      {isLoadingIssues ? "Analyzing dataset quality issues..." : "Review each issue with data-backed evidence. Every transformation requires your explicit approval."}
-                    </p>
-                  </div>
-
-                  <div style={{ display: "flex", gap: "0.5rem", alignItems: "center" }}>
-                    <span className="badge" style={{ background: "rgba(16, 185, 129, 0.15)", color: "#6ee7b7" }}>
-                      ✓ {resolvedCount} Resolved
-                    </span>
-                    <span className="badge" style={{ background: "rgba(148, 163, 184, 0.15)", color: "#cbd5e1" }}>
-                      ↷ {skippedCount} Skipped
-                    </span>
-                    <span className="badge" style={{ background: "rgba(244, 63, 94, 0.15)", color: "#fda4af" }}>
-                      ✕ {rejectedCount} Kept As-Is
-                    </span>
-                    {pendingCount > 0 && (
-                      <span className="badge" style={{ background: "rgba(245, 158, 11, 0.15)", color: "#fcd34d" }}>
-                        ⏳ {pendingCount} Pending
-                      </span>
-                    )}
-                  </div>
+          ) : !reviewCompleted && totalActionable > 0 && currentIssue ? (
+            <div className="guided-box">
+              {/* Compact Progress Header */}
+              <div style={{ display: "flex", justifyContent: "space-between", alignItems: "center", flexWrap: "wrap", gap: "0.75rem", marginBottom: "0.75rem" }}>
+                <div style={{ display: "flex", alignItems: "center", gap: "0.6rem" }}>
+                  <span className="badge badge-phase">
+                    Issue {safeCurrentIndex + 1} of {totalActionable}
+                  </span>
+                  <span style={{ fontSize: "0.82rem", color: "var(--text-secondary)" }}>
+                    {resolvedCount} fixed{skippedCount > 0 ? ` · ${skippedCount} skipped` : ""}
+                  </span>
                 </div>
 
-                <div className="progress-track">
-                  <div className="progress-fill" style={{ width: `${progressPercent}%` }} />
-                </div>
-
-                {/* Quick-Jump Issue Selector */}
-                {totalIssuesCount > 0 && (
-                  <div className="issue-pills-row">
-                    {qualityIssues.map((issue, idx) => {
-                      const status = issueStatuses[issue.id] || "pending";
-                      const isCurrent = idx === currentIssueIndex;
-                      return (
-                        <button
-                          key={issue.id}
-                          className={`issue-pill-btn ${isCurrent ? "active" : ""} ${status}`}
-                          onClick={() => setCurrentIssueIndex(idx)}
-                        >
-                          <span>
-                            {status === "resolved" ? "✓" : status === "skipped" ? "↷" : status === "rejected" ? "✕" : `${idx + 1}`}
-                          </span>
-                          <span>{issue.title}</span>
-                        </button>
-                      );
-                    })}
-                  </div>
+                {safeAutoFixIssues.length > 0 && (
+                  <button
+                    type="button"
+                    className="btn btn-secondary"
+                    style={{ fontSize: "0.8rem", padding: "0.35rem 0.8rem" }}
+                    onClick={handleAutoFixSafeIssues}
+                    disabled={isAutoFixing || Boolean(applyingActionKey)}
+                    title="Fix extra spaces, capitalization, and number formatting without deleting rows"
+                  >
+                    {isAutoFixing
+                      ? "Fixing..."
+                      : `⚡ Auto-Fix ${safeAutoFixIssues.length} Formatting Issue${safeAutoFixIssues.length === 1 ? "" : "s"}`}
+                  </button>
                 )}
               </div>
 
-              {/* Active Issue Box */}
-              {totalIssuesCount > 0 && currentIssue && (
-                <div className="guided-box">
-                  <div style={{ display: "flex", justifyContent: "space-between", alignItems: "flex-start", flexWrap: "wrap", gap: "1rem", marginBottom: "1rem" }}>
-                    <div>
-                      <div style={{ display: "flex", alignItems: "center", gap: "0.6rem", marginBottom: "0.4rem" }}>
-                        <span className="badge badge-phase">
-                          Issue {currentIssueIndex + 1} of {totalIssuesCount}
-                        </span>
-                        <span
-                          className="badge"
-                          style={{
-                            background: currentIssue.severity === "confirmed_issue" ? "rgba(244, 63, 94, 0.15)" : "rgba(245, 158, 11, 0.15)",
-                            color: currentIssue.severity === "confirmed_issue" ? "#fda4af" : "#fcd34d"
-                          }}
-                        >
-                          {currentIssue.severity === "confirmed_issue" ? "Confirmed Issue" : "Potential Anomaly"}
-                        </span>
-                        {issueStatuses[currentIssue.id] && issueStatuses[currentIssue.id] !== "pending" && (
-                          <span className="badge" style={{ background: "rgba(16, 185, 129, 0.15)", color: "#6ee7b7" }}>
-                            Decision: {issueStatuses[currentIssue.id].toUpperCase()}
-                          </span>
-                        )}
-                      </div>
-                      <h3 style={{ fontSize: "1.35rem", fontWeight: 700 }}>
-                        {currentIssue.title}
-                      </h3>
-                    </div>
+              <div className="progress-track" style={{ marginBottom: "1.5rem" }}>
+                <div className="progress-fill" style={{ width: `${progressPercent}%` }} />
+              </div>
 
-                    <div style={{ textAlign: "right" }}>
-                      <span style={{ fontSize: "0.85rem", color: "var(--text-muted)", display: "block" }}>
-                        Affected Records
-                      </span>
-                      <span style={{ fontSize: "1.3rem", fontWeight: 700, color: "var(--accent-amber)", fontFamily: "var(--font-mono)" }}>
-                        {currentIssue.affected_count.toLocaleString()}
-                      </span>
-                    </div>
-                  </div>
+              {/* Short Problem Title & 1-Line Explanation */}
+              <h3 style={{ fontSize: "1.35rem", fontWeight: 700, marginBottom: "0.45rem" }}>
+                {currentIssue.title}
+              </h3>
+              <p style={{ fontSize: "0.98rem", color: "var(--text-secondary)", lineHeight: 1.5, marginBottom: "1rem" }}>
+                {formatShortProblemSummary(currentIssue)}
+              </p>
 
-                  {/* Plain Language Problem Description */}
-                  <p style={{ fontSize: "1rem", color: "var(--text-primary)", marginBottom: "0.75rem", lineHeight: 1.5 }}>
-                    {currentIssue.description}
-                  </p>
-
-                  {/* Unique Identifier Context for Duplicate Review */}
-                  {(currentIssue.category === "duplicate_key" || currentIssue.category === "duplicate_rows" || currentIssue.category === "repeated_identifier") && (
-                    <div
-                      style={{
-                        background: "rgba(99, 102, 241, 0.08)",
-                        border: "1px solid rgba(99, 102, 241, 0.22)",
-                        borderRadius: "var(--radius-sm)",
-                        padding: "0.85rem 1.15rem",
-                        marginBottom: "1rem",
-                        display: "flex",
-                        justifyContent: "space-between",
-                        alignItems: "center",
-                        flexWrap: "wrap",
-                        gap: "0.75rem"
-                      }}
-                    >
-                      <div>
-                        <span style={{ fontSize: "0.76rem", textTransform: "uppercase", fontWeight: 700, color: "var(--accent-primary)", display: "block" }}>
-                          Unique Identifier Column:
-                        </span>
-                        <span style={{ fontSize: "0.95rem", fontWeight: 600, color: "var(--text-primary)" }}>
-                          {selectedKeyColumn ? selectedKeyColumn : "None (Exact Full-Row Matching)"}
-                        </span>
-                        <span style={{ fontSize: "0.8rem", color: "var(--text-secondary)", marginLeft: "0.75rem" }}>
-                          {selectedKeyColumn
-                            ? "Duplicate entries are evaluated against this unique key."
-                            : "Exact duplicate rows are evaluated across all columns."}
-                        </span>
-                      </div>
-
-                      <div style={{ display: "flex", alignItems: "center", gap: "0.5rem" }}>
-                        <label style={{ fontSize: "0.8rem", color: "var(--text-muted)" }}>Change Identifier:</label>
-                        <select
-                          className="input"
-                          style={{ padding: "0.3rem 0.6rem", fontSize: "0.82rem", width: "auto" }}
-                          value={selectedKeyColumn}
-                          onChange={(e) => handleKeyColumnChange(e.target.value)}
-                        >
-                          <option value="">-- None (Full Row) --</option>
-                          {candidateKeyColumns.map((col) => (
-                            <option key={col} value={col}>
-                              {col}
-                            </option>
-                          ))}
-                        </select>
-                      </div>
-                    </div>
-                  )}
-
-                  {/* Why It Matters for Future KPIs */}
-                  {currentIssue.why_it_matters && (
-                    <div className="why-it-matters-box">
-                      <div style={{ fontSize: "0.8rem", textTransform: "uppercase", fontWeight: 700, color: "var(--accent-primary)", marginBottom: "0.2rem" }}>
-                        Why this matters for your analytics & KPIs:
-                      </div>
-                      <div style={{ fontSize: "0.9rem", color: "var(--text-primary)" }}>
-                        {currentIssue.why_it_matters}
-                      </div>
-                    </div>
-                  )}
-
-                  {/* SCREEN C: Clarification Prompt where meaning is uncertain */}
-                  {currentIssue.category === "text_inconsistency" && (
-                    <div style={{ background: "rgba(245, 158, 11, 0.08)", borderLeft: "3px solid var(--accent-amber)", padding: "0.85rem 1.25rem", borderRadius: "0 var(--radius-sm) var(--radius-sm) 0", margin: "1rem 0" }}>
-                      <div style={{ fontSize: "0.8rem", textTransform: "uppercase", fontWeight: 700, color: "var(--accent-amber)", marginBottom: "0.2rem" }}>
-                        Clarification Question (Business Meaning):
-                      </div>
-                      <div style={{ fontSize: "0.9rem", color: "var(--text-primary)" }}>
-                        Should casing variations (e.g., {currentIssue.examples?.join(", ")}) be standardized to Title Case as identical category buckets, or preserved as distinct case-sensitive identifiers?
-                      </div>
-                    </div>
-                  )}
-
-                  {/* Representative Examples */}
-                  {currentIssue.examples && currentIssue.examples.length > 0 && (
-                    <div style={{ margin: "1rem 0" }}>
-                      <span style={{ fontSize: "0.8rem", color: "var(--text-secondary)", fontWeight: 600 }}>
-                        Representative Data Evidence:
-                      </span>
-                      <div className="examples-container">
-                        {currentIssue.examples.map((ex, exIdx) => (
-                          <span key={exIdx} className="example-chip">
-                            {ex}
-                          </span>
-                        ))}
-                      </div>
-                    </div>
-                  )}
-
-                  {/* Detection Rule & Limitations */}
-                  <div style={{ fontSize: "0.78rem", color: "var(--text-muted)", background: "var(--bg-input)", padding: "0.75rem 1rem", borderRadius: "var(--radius-sm)", margin: "1rem 0" }}>
-                    <div><strong>Detection Rule:</strong> {currentIssue.detection_rule}</div>
-                    <div style={{ marginTop: "0.25rem" }}><strong>Limitations:</strong> {currentIssue.limitations}</div>
-                  </div>
-
-                  {/* Action Choices Grid */}
-                  <div style={{ marginTop: "1.5rem" }}>
-                    <h4 style={{ fontSize: "0.95rem", fontWeight: 600, color: "var(--text-primary)", marginBottom: "0.75rem" }}>
-                      Select Corrective Action:
-                    </h4>
-
-                    <div className="action-grid">
-                      {currentIssue.recommended_actions?.map((act, actIdx) => {
-                        const isSelected = selectedAction?.action === act.action && JSON.stringify(selectedAction?.params) === JSON.stringify(act.params);
-                        return (
-                          <div
-                            key={actIdx}
-                            className={`action-card-select ${isSelected ? "selected" : ""}`}
-                            onClick={() => {
-                              setSelectedAction(act);
-                              setPreviewData(null);
-                            }}
-                          >
-                            <div>
-                              <div style={{ display: "flex", justifyContent: "space-between", alignItems: "center", marginBottom: "0.4rem" }}>
-                                <span style={{ fontWeight: 600, fontSize: "0.92rem", color: "var(--text-primary)" }}>
-                                  {act.label}
-                                </span>
-                                {actIdx === 0 && (
-                                  <span className="badge badge-phase" style={{ fontSize: "0.68rem" }}>
-                                    Recommended
-                                  </span>
-                                )}
-                              </div>
-                              <p style={{ fontSize: "0.82rem", color: "var(--text-secondary)", marginTop: "0.3rem" }}>
-                                {act.impact_explanation || (act.is_destructive ? "Permanently excludes affected rows." : "Preserves row count.")}
-                              </p>
-                            </div>
-
-                            <div style={{ marginTop: "0.75rem", display: "flex", justifyContent: "space-between", alignItems: "center" }}>
-                              <span style={{ fontSize: "0.72rem", color: act.is_destructive ? "var(--accent-rose)" : "var(--accent-emerald)" }}>
-                                {act.is_destructive ? "⚠️ Alters Row Count" : "✓ Non-Destructive"}
-                              </span>
-                              <span style={{ fontSize: "0.8rem", color: isSelected ? "var(--accent-primary)" : "var(--text-muted)" }}>
-                                {isSelected ? "● Selected" : "○ Select"}
-                              </span>
-                            </div>
-                          </div>
-                        );
-                      })}
-                    </div>
-
-                    {/* Custom Constant Parameter Input */}
-                    {selectedAction?.action === "fill_null" && selectedAction.params.method === "constant" && (
-                      <div style={{ marginTop: "1rem", background: "var(--bg-input)", padding: "1rem", borderRadius: "var(--radius-sm)", border: "1px solid var(--border-subtle)" }}>
-                        <label style={{ display: "block", fontSize: "0.85rem", fontWeight: 600, marginBottom: "0.4rem" }}>
-                          Enter Custom Fill Value:
-                        </label>
-                        <input
-                          type="text"
-                          className="input"
-                          placeholder="e.g. 0, N/A, Unknown, Unassigned"
-                          value={customParamValue}
-                          onChange={(e) => setCustomParamValue(e.target.value)}
-                          style={{ maxWidth: "350px" }}
-                        />
-                      </div>
-                    )}
-                  </div>
-
-                  {/* Transformation Preview Modal / Drawer */}
-                  {previewData && (
-                    <div style={{ marginTop: "1.5rem", padding: "1.25rem", background: "#131b2e", border: "2px solid var(--accent-primary)", borderRadius: "var(--radius-md)" }}>
-                      <div style={{ display: "flex", justifyContent: "space-between", alignItems: "center", marginBottom: "0.75rem" }}>
-                        <div>
-                          <span className="badge badge-phase" style={{ marginBottom: "0.25rem" }}>
-                            Preview Verification (Working Dataset Not Modified)
-                          </span>
-                          <h4 style={{ fontSize: "1.1rem", fontWeight: 700 }}>
-                            {previewData.summary}
-                          </h4>
-                        </div>
-                        <span style={{ fontSize: "0.85rem", color: "var(--accent-cyan)", fontFamily: "var(--font-mono)" }}>
-                          Rows: {previewData.rows_before} → {previewData.rows_after} ({previewData.affected_row_count} affected, {previewData.rows_unchanged ?? (previewData.rows_after)} unchanged)
-                        </span>
-                      </div>
-
-                      <div className="table-wrapper" style={{ maxHeight: "240px", marginBottom: "1rem" }}>
-                        <table className="data-table">
-                          <thead>
-                            <tr>
-                              <th>Stage</th>
-                              {inspection.columns.map((c, i) => (
-                                <th key={i}>{c.name}</th>
-                              ))}
-                            </tr>
-                          </thead>
-                          <tbody>
-                            {previewData.preview_before.slice(0, 2).map((row, rIdx) => (
-                              <tr key={`b-${rIdx}`} style={{ background: "rgba(244, 63, 94, 0.05)" }}>
-                                <td style={{ color: "#fda4af", fontWeight: 600 }}>Before</td>
-                                {inspection.columns.map((c, cIdx) => (
-                                  <td key={cIdx}>{row[c.name] === null ? <span className="null-pill">null</span> : String(row[c.name])}</td>
-                                ))}
-                              </tr>
-                            ))}
-                            {previewData.preview_after.slice(0, 2).map((row, rIdx) => (
-                              <tr key={`a-${rIdx}`} style={{ background: "rgba(16, 185, 129, 0.05)" }}>
-                                <td style={{ color: "#6ee7b7", fontWeight: 600 }}>After</td>
-                                {inspection.columns.map((c, cIdx) => (
-                                  <td key={cIdx}>{row[c.name] === null ? <span className="null-pill">null</span> : String(row[c.name])}</td>
-                                ))}
-                              </tr>
-                            ))}
-                          </tbody>
-                        </table>
-                      </div>
-
-                      <div style={{ display: "flex", justifyContent: "flex-end", gap: "0.75rem" }}>
-                        <button className="btn btn-secondary" onClick={handleCancelPreview} disabled={isApplying}>
-                          Cancel Preview (Leave Intact)
-                        </button>
-                        <button className="btn btn-primary" onClick={handleConfirmAndApply} disabled={isApplying}>
-                          {isApplying ? "Applying & Creating Checkpoint..." : "✓ Explicitly Approve & Apply"}
-                        </button>
-                      </div>
-                    </div>
-                  )}
-
-                  {/* Decision Navigation Buttons */}
-                  {!previewData && (
-                    <div style={{ display: "flex", justifyContent: "space-between", alignItems: "center", flexWrap: "wrap", gap: "0.75rem", marginTop: "1.75rem", borderTop: "1px solid var(--border-subtle)", paddingTop: "1.25rem" }}>
-                      <div style={{ display: "flex", gap: "0.5rem" }}>
-                        <button
-                          className="btn btn-secondary"
-                          onClick={() => setCurrentIssueIndex(Math.max(0, currentIssueIndex - 1))}
-                          disabled={currentIssueIndex === 0}
-                        >
-                          ← Previous
-                        </button>
-                        <button
-                          className="btn btn-secondary"
-                          onClick={() => {
-                            if (currentIssueIndex < totalIssuesCount - 1) {
-                              setCurrentIssueIndex(currentIssueIndex + 1);
-                            } else {
-                              setCleaningSubView("final");
-                            }
-                          }}
-                        >
-                          Next →
-                        </button>
-                      </div>
-
-                      <div style={{ display: "flex", gap: "0.6rem" }}>
-                        <button className="btn btn-secondary" onClick={handleRejectIssue}>
-                          Keep As-Is (Reject)
-                        </button>
-                        <button className="btn btn-secondary" onClick={handleSkipIssue}>
-                          ↷ Skip / Defer
-                        </button>
-                        <button
-                          className="btn btn-primary"
-                          onClick={() => handleRequestPreview()}
-                          disabled={!selectedAction || isPreviewLoading}
-                        >
-                          {isPreviewLoading ? "Calculating Preview..." : "Preview Proposed Change"}
-                        </button>
-                      </div>
-                    </div>
-                  )}
+              {/* Inline Duplicate Column Picker (only shown on duplicate cards) */}
+              {(currentIssue.category === "duplicate_key" || currentIssue.category === "duplicate_rows") && (
+                <div style={{ display: "flex", alignItems: "center", gap: "0.6rem", flexWrap: "wrap", marginBottom: "1rem" }}>
+                  <label style={{ fontSize: "0.84rem", color: "var(--text-secondary)", fontWeight: 600 }}>
+                    Check duplicates using:
+                  </label>
+                  <select
+                    className="input"
+                    style={{ padding: "0.35rem 0.7rem", fontSize: "0.84rem", width: "auto" }}
+                    value={selectedKeyColumn}
+                    onChange={(e) => handleKeyColumnChange(e.target.value)}
+                  >
+                    <option value="">Exact identical rows only</option>
+                    {candidateKeyColumns.map((col) => (
+                      <option key={col} value={col}>
+                        {col}
+                      </option>
+                    ))}
+                  </select>
                 </div>
               )}
-            </div>
-          )}
 
-          {/* SCREEN D / STEP 8: FINAL DATA QUALITY REVIEW */}
-          {cleaningSubView === "final" && (
-            <div className="guided-box">
-              <div style={{ display: "flex", justifyContent: "space-between", alignItems: "center", marginBottom: "1.5rem" }}>
-                <div>
-                  <span className="badge badge-secure" style={{ marginBottom: "0.4rem" }}>
-                    Step 8 — Final Quality Review & Verification
+              {/* Up to 3 Short Examples (no clutter) */}
+              {currentIssue.examples && currentIssue.examples.length > 0 && (
+                <div style={{ display: "flex", alignItems: "center", gap: "0.5rem", flexWrap: "wrap", marginBottom: "1.5rem" }}>
+                  <span style={{ fontSize: "0.8rem", color: "var(--text-muted)", fontWeight: 600 }}>
+                    Examples:
                   </span>
-                  <h3 style={{ fontSize: "1.4rem", fontWeight: 700 }}>
-                    Data Quality Summary & Readiness Confirmation
-                  </h3>
+                  {currentIssue.examples.slice(0, 3).map((ex, idx) => (
+                    <span key={idx} className="example-chip">
+                      {formatCompactExample(ex)}
+                    </span>
+                  ))}
                 </div>
-                <button
-                  className="btn btn-secondary"
-                  onClick={() => setCleaningSubView("guided")}
-                >
-                  ← Return to Issues
-                </button>
-              </div>
+              )}
 
-              {/* Before vs. After Summary Cards */}
-              <div className="stat-grid" style={{ marginBottom: "1.5rem" }}>
-                <div className="stat-card">
-                  <span className="stat-label">Active Working Rows</span>
-                  <span className="stat-value">{inspection.row_count.toLocaleString()}</span>
-                  <span className="stat-subtext">Verified records in State {stateIndex}</span>
+              {/* 2-3 Direct Solutions (click = clean automatically; destructive asks 1-line confirm; each card has Preview) */}
+              <div>
+                <div style={{ marginBottom: "0.6rem" }}>
+                  <h4 style={{ fontSize: "0.95rem", fontWeight: 600, color: "var(--text-primary)" }}>
+                    Select a solution to fix it automatically:
+                  </h4>
                 </div>
 
-                <div className="stat-card">
-                  <span className="stat-label">Issues Resolved</span>
-                  <span className="stat-value" style={{ color: "var(--accent-emerald)" }}>
-                    {resolvedCount} / {totalIssuesCount}
-                  </span>
-                  <span className="stat-subtext">Cleaned via approved checkpoints</span>
-                </div>
-
-                <div className="stat-card">
-                  <span className="stat-label">Issues Retained / Skipped</span>
-                  <span className="stat-value" style={{ color: "var(--accent-amber)" }}>
-                    {skippedCount + rejectedCount}
-                  </span>
-                  <span className="stat-subtext">Preserved according to user decision</span>
-                </div>
-
-                <div className="stat-card">
-                  <span className="stat-label">Null Cells</span>
-                  <span className="stat-value" style={{ color: totalMissing > 0 ? "var(--accent-amber)" : "var(--accent-emerald)" }}>
-                    {totalMissing.toLocaleString()}
-                  </span>
-                  <span className="stat-subtext">{totalMissingPct}% of total cells</span>
-                </div>
-              </div>
-
-              {/* Action Summary by Issue */}
-              <div style={{ marginBottom: "1.5rem" }}>
-                <h4 style={{ fontSize: "0.95rem", fontWeight: 600, marginBottom: "0.75rem" }}>
-                  Resolution Summary for Identified Quality Issues:
-                </h4>
-
-                <div style={{ display: "flex", flexDirection: "column", gap: "0.5rem" }}>
-                  {qualityIssues.map((issue) => {
-                    const st = issueStatuses[issue.id] || "pending";
+                <div className="action-grid">
+                  {primarySolutions.map((act, idx) => {
+                    const actKey = `${act.action}:${JSON.stringify(act.params)}`;
+                    const isThisApplying = applyingActionKey === actKey;
+                    const isThisPreviewed =
+                      previewData &&
+                      previewedAction &&
+                      `${previewedAction.action}:${JSON.stringify(previewedAction.params)}` === actKey;
+                    const isDisabled = Boolean(applyingActionKey) || isAutoFixing;
                     return (
                       <div
-                        key={issue.id}
-                        style={{
-                          display: "flex",
-                          justifyContent: "space-between",
-                          alignItems: "center",
-                          background: "var(--bg-input)",
-                          padding: "0.75rem 1rem",
-                          borderRadius: "var(--radius-sm)",
-                          border: "1px solid var(--border-subtle)"
+                        key={actKey}
+                        role="button"
+                        tabIndex={isDisabled ? -1 : 0}
+                        className={`action-card-select ${
+                          pendingDestructiveAction &&
+                          `${pendingDestructiveAction.action}:${JSON.stringify(pendingDestructiveAction.params)}` === actKey
+                            ? "selected"
+                            : ""
+                        }`}
+                        style={{ textAlign: "left", width: "100%", opacity: isDisabled ? 0.65 : 1 }}
+                        onClick={() => handleSolutionCardClick(act)}
+                        onKeyDown={(e) => {
+                          if ((e.key === "Enter" || e.key === " ") && !isDisabled) {
+                            e.preventDefault();
+                            handleSolutionCardClick(act);
+                          }
                         }}
                       >
                         <div>
-                          <span style={{ fontWeight: 600, fontSize: "0.9rem" }}>{issue.title}</span>
-                          <span style={{ fontSize: "0.8rem", color: "var(--text-secondary)", marginLeft: "0.75rem" }}>
-                            {issue.description}
-                          </span>
+                          <div style={{ display: "flex", justifyContent: "space-between", alignItems: "center", gap: "0.5rem", marginBottom: "0.35rem" }}>
+                            <span style={{ fontWeight: 600, fontSize: "0.95rem", color: "var(--text-primary)" }}>
+                              {isThisApplying ? "Applying fix..." : formatActionLabel(act)}
+                            </span>
+                            {idx === 0 && (
+                              <span className="badge badge-phase" style={{ fontSize: "0.68rem" }}>
+                                Recommended
+                              </span>
+                            )}
+                          </div>
+                          <p style={{ fontSize: "0.84rem", color: "var(--text-secondary)", margin: 0 }}>
+                            {formatShortActionSummary(act, currentIssue.affected_count)}
+                          </p>
                         </div>
 
-                        <span
-                          className="badge"
-                          style={{
-                            background:
-                              st === "resolved"
-                                ? "rgba(16, 185, 129, 0.15)"
-                                : st === "rejected"
-                                ? "rgba(244, 63, 94, 0.15)"
-                                : st === "skipped"
-                                ? "rgba(148, 163, 184, 0.15)"
-                                : "rgba(245, 158, 11, 0.15)",
-                            color:
-                              st === "resolved"
-                                ? "#6ee7b7"
-                                : st === "rejected"
-                                ? "#fda4af"
-                                : st === "skipped"
-                                ? "#cbd5e1"
-                                : "#fcd34d"
-                          }}
-                        >
-                          {st.toUpperCase()}
-                        </span>
+                        <div style={{ marginTop: "0.75rem", display: "flex", justifyContent: "space-between", alignItems: "center", gap: "0.5rem" }}>
+                          <span style={{ fontSize: "0.74rem", color: act.is_destructive ? "var(--accent-rose)" : "var(--accent-emerald)" }}>
+                            {act.is_destructive ? "⚠️ Removes rows" : "✓ Keeps all rows"}
+                          </span>
+                          <div style={{ display: "flex", alignItems: "center", gap: "0.6rem" }}>
+                            <button
+                              type="button"
+                              className="btn btn-secondary"
+                              style={{ fontSize: "0.72rem", padding: "0.2rem 0.55rem" }}
+                              disabled={isPreviewLoading || isDisabled}
+                              onClick={(e) => {
+                                e.stopPropagation();
+                                handleOptionalPreview(act);
+                              }}
+                            >
+                              {isThisPreviewed ? "Hide Preview" : "Preview"}
+                            </button>
+                            <span style={{ fontSize: "0.8rem", fontWeight: 600, color: "var(--accent-primary)" }}>
+                              {isThisApplying ? "Working..." : "Apply →"}
+                            </span>
+                          </div>
+                        </div>
                       </div>
                     );
                   })}
                 </div>
+
+                {/* Quick 1-Line Confirmation Only for Row-Deleting Actions (Fix 3) */}
+                {pendingDestructiveAction && (
+                  <div
+                    className="alert-banner alert-warning"
+                    style={{ marginTop: "0.75rem", marginBottom: "0.75rem", justifyContent: "space-between", alignItems: "center", flexWrap: "wrap", gap: "0.75rem" }}
+                  >
+                    <div>
+                      <strong>Confirm row removal:</strong> "{formatActionLabel(pendingDestructiveAction)}" will remove{" "}
+                      <strong>{currentIssue.affected_count.toLocaleString()}</strong> row{currentIssue.affected_count === 1 ? "" : "s"} (you can still undo anytime).
+                    </div>
+                    <div style={{ display: "flex", gap: "0.5rem" }}>
+                      <button
+                        type="button"
+                        className="btn btn-secondary"
+                        style={{ padding: "0.4rem 0.85rem", fontSize: "0.82rem" }}
+                        disabled={Boolean(applyingActionKey)}
+                        onClick={() => setPendingDestructiveAction(null)}
+                      >
+                        Cancel
+                      </button>
+                      <button
+                        type="button"
+                        className="btn btn-primary"
+                        style={{ padding: "0.4rem 0.95rem", fontSize: "0.82rem", background: "var(--accent-rose)" }}
+                        disabled={Boolean(applyingActionKey)}
+                        onClick={() => handleSelectAndApplySolution(pendingDestructiveAction)}
+                      >
+                        {applyingActionKey ? "Removing..." : "Yes, Remove Rows →"}
+                      </button>
+                    </div>
+                  </div>
+                )}
+
+                {/* Optional Custom Value Fill (tucked away until clicked) */}
+                {customConstantAction && (
+                  <div style={{ marginTop: "0.5rem" }}>
+                    {!showCustomInput ? (
+                      <button
+                        type="button"
+                        className="btn btn-secondary"
+                        style={{ fontSize: "0.78rem", padding: "0.3rem 0.7rem" }}
+                        onClick={() => setShowCustomInput(true)}
+                      >
+                        Or fill with your own custom value...
+                      </button>
+                    ) : (
+                      <div style={{ marginTop: "0.5rem", background: "var(--bg-input)", padding: "0.85rem 1rem", borderRadius: "var(--radius-sm)", border: "1px solid var(--border-subtle)", display: "flex", gap: "0.6rem", alignItems: "center", flexWrap: "wrap" }}>
+                        <input
+                          type="text"
+                          className="input"
+                          placeholder="Type value (e.g. 0, N/A, Unknown)"
+                          value={customParamValue}
+                          onChange={(e) => setCustomParamValue(e.target.value)}
+                          style={{ maxWidth: "260px", padding: "0.4rem 0.7rem", fontSize: "0.85rem" }}
+                        />
+                        <button
+                          type="button"
+                          className="btn btn-primary"
+                          style={{ padding: "0.45rem 1rem", fontSize: "0.85rem" }}
+                          disabled={Boolean(applyingActionKey) || customParamValue.trim() === ""}
+                          onClick={() => handleSelectAndApplySolution(customConstantAction, customParamValue)}
+                        >
+                          Fill & Apply →
+                        </button>
+                        <button
+                          type="button"
+                          className="btn btn-secondary"
+                          style={{ padding: "0.45rem 0.8rem", fontSize: "0.82rem" }}
+                          onClick={() => {
+                            setShowCustomInput(false);
+                            setCustomParamValue("");
+                          }}
+                        >
+                          Cancel
+                        </button>
+                      </div>
+                    )}
+                  </div>
+                )}
+
+                {/* Optional Focused Sample Preview (supports any card's option — Fix 4) */}
+                {previewData && (
+                  <div style={{ marginTop: "1rem", padding: "1rem", background: "var(--bg-input)", border: "1px solid var(--border-subtle)", borderRadius: "var(--radius-md)" }}>
+                    <div style={{ display: "flex", justifyContent: "space-between", alignItems: "center", marginBottom: "0.6rem", flexWrap: "wrap", gap: "0.5rem" }}>
+                      <span style={{ fontSize: "0.82rem", color: "var(--text-secondary)", fontWeight: 600 }}>
+                        {previewedAction ? `Preview (${formatActionLabel(previewedAction)})` : "Sample preview"} — {previewData.affected_row_count} affected · Rows: {previewData.rows_before} → {previewData.rows_after}
+                      </span>
+                      <div style={{ display: "flex", gap: "0.5rem", alignItems: "center" }}>
+                        {inspection.columns.length > previewColumns.length || showAllPreviewColumns ? (
+                          <button
+                            type="button"
+                            className="btn btn-secondary"
+                            style={{ fontSize: "0.74rem", padding: "0.25rem 0.6rem" }}
+                            onClick={() => setShowAllPreviewColumns((prev) => !prev)}
+                          >
+                            {showAllPreviewColumns ? "Show changed column only" : `Show all ${inspection.column_count} columns`}
+                          </button>
+                        ) : null}
+                        {previewedAction && (
+                          <button
+                            type="button"
+                            className="btn btn-primary"
+                            style={{ fontSize: "0.74rem", padding: "0.25rem 0.7rem" }}
+                            disabled={Boolean(applyingActionKey)}
+                            onClick={() => handleSolutionCardClick(previewedAction)}
+                          >
+                            Apply This Fix →
+                          </button>
+                        )}
+                      </div>
+                    </div>
+                    <div className="table-wrapper" style={{ maxHeight: "200px" }}>
+                      <table className="data-table">
+                        <thead>
+                          <tr>
+                            <th>Stage</th>
+                            {previewColumns.map((c, i) => (
+                              <th key={i}>{c.name}</th>
+                            ))}
+                          </tr>
+                        </thead>
+                        <tbody>
+                          {previewData.preview_before.slice(0, 2).map((row, rIdx) => (
+                            <tr key={`b-${rIdx}`} style={{ background: "rgba(244, 63, 94, 0.05)" }}>
+                              <td style={{ color: "#fda4af", fontWeight: 600 }}>Before</td>
+                              {previewColumns.map((c, cIdx) => (
+                                <td key={cIdx}>
+                                  {row[c.name] === null ? <span className="null-pill">blank</span> : String(row[c.name])}
+                                </td>
+                              ))}
+                            </tr>
+                          ))}
+                          {previewData.preview_after.slice(0, 2).map((row, rIdx) => (
+                            <tr key={`a-${rIdx}`} style={{ background: "rgba(16, 185, 129, 0.05)" }}>
+                              <td style={{ color: "#6ee7b7", fontWeight: 600 }}>After</td>
+                              {previewColumns.map((c, cIdx) => (
+                                <td key={cIdx}>
+                                  {row[c.name] === null ? <span className="null-pill">blank</span> : String(row[c.name])}
+                                </td>
+                              ))}
+                            </tr>
+                          ))}
+                        </tbody>
+                      </table>
+                    </div>
+                  </div>
+                )}
               </div>
 
-              {/* Export Cleaned Report Card (User Voice Directive) */}
-              <div
-                style={{
-                  background: "linear-gradient(135deg, rgba(99, 102, 241, 0.08) 0%, rgba(56, 189, 248, 0.04) 100%)",
-                  border: "1px solid rgba(99, 102, 241, 0.28)",
-                  borderRadius: "var(--radius-md)",
-                  padding: "1.25rem 1.5rem",
-                  marginBottom: "1.5rem",
-                  display: "flex",
-                  justifyContent: "space-between",
-                  alignItems: "center",
-                  flexWrap: "wrap",
-                  gap: "1rem"
-                }}
-              >
-                <div>
-                  <div style={{ display: "flex", alignItems: "center", gap: "0.5rem", marginBottom: "0.25rem" }}>
-                    <span style={{ fontSize: "1.2rem" }}>📥</span>
-                    <h4 style={{ fontSize: "1.1rem", fontWeight: 700, margin: 0, color: "var(--text-primary)" }}>
-                      Download Updated Cleaned Report
-                    </h4>
-                    <span className="badge badge-secure" style={{ fontSize: "0.72rem" }}>
-                      Error-Free Export
-                    </span>
-                  </div>
-                  <p style={{ fontSize: "0.85rem", color: "var(--text-secondary)", margin: 0, maxWidth: "600px" }}>
-                    Export your cleaned dataset as an Excel spreadsheet (.xlsx) or CSV. All duplicate entries, missing value gaps, and formatting inconsistencies have been corrected.
-                  </p>
-                </div>
+              {/* Minimal Footer: Back & Skip */}
+              <div style={{ display: "flex", justifyContent: "space-between", alignItems: "center", marginTop: "1.5rem", paddingTop: "1rem", borderTop: "1px solid var(--border-subtle)" }}>
+                <button
+                  type="button"
+                  className="btn btn-secondary"
+                  disabled={safeCurrentIndex === 0 || Boolean(applyingActionKey)}
+                  onClick={() => {
+                    resetIssueTransientState();
+                    setCurrentIssueIndex(Math.max(0, safeCurrentIndex - 1));
+                  }}
+                >
+                  ← Back
+                </button>
 
-                <div style={{ display: "flex", gap: "0.6rem", alignItems: "center", flexWrap: "wrap" }}>
+                <button
+                  type="button"
+                  className="btn btn-secondary"
+                  disabled={Boolean(applyingActionKey)}
+                  onClick={handleLeaveAsIs}
+                >
+                  Skip (Leave As-Is) →
+                </button>
+              </div>
+            </div>
+          ) : (
+            /* CLEAN COMPLETION SCREEN */
+            <div className="guided-box" style={{ textAlign: "center", padding: "2.5rem 2rem" }}>
+              <span className="badge badge-secure" style={{ marginBottom: "0.75rem" }}>
+                ✓ Ready for Your Dashboard
+              </span>
+              <h3 style={{ fontSize: "1.5rem", fontWeight: 700, marginBottom: "0.5rem" }}>
+                {stateIndex === 0 && totalActionable === 0
+                  ? "Your File Already Looks Clean!"
+                  : "Cleaning Complete"}
+              </h3>
+              <p style={{ fontSize: "0.95rem", color: "var(--text-secondary)", maxWidth: "560px", margin: "0 auto 1.25rem" }}>
+                {inspection.row_count.toLocaleString()} rows are ready
+                {resolvedCount > 0 ? ` · ${resolvedCount} fix${resolvedCount === 1 ? "" : "es"} applied` : ""}
+                {skippedCount > 0 ? ` · ${skippedCount} left as-is` : ""}.
+              </p>
+
+              {/* Clear Warning Banner for Confirmed Data Integrity Issues (e.g. Date Conflicts — Fix 2) */}
+              {confirmedInfoNotes.length > 0 && (
+                <div
+                  className="alert-banner alert-warning"
+                  style={{ textAlign: "left", maxWidth: "680px", margin: "0 auto 1.25rem", flexDirection: "column", gap: "0.45rem" }}
+                >
+                  <strong style={{ fontSize: "0.92rem" }}>⚠️ Attention Needed in Your Sheet</strong>
+                  {confirmedInfoNotes.map((note) => (
+                    <div key={note.id} style={{ fontSize: "0.84rem" }}>
+                      <strong>{note.title}</strong> ({note.affected_count.toLocaleString()} row{note.affected_count === 1 ? "" : "s"}): {note.description}
+                      {note.examples && note.examples.length > 0 && (
+                        <span style={{ color: "var(--text-secondary)", marginLeft: "0.4rem" }}>
+                          (e.g., {note.examples.slice(0, 2).join(", ")})
+                        </span>
+                      )}
+                    </div>
+                  ))}
+                </div>
+              )}
+
+              {/* Quiet FYI note for advisory items (outliers / repeated secondary IDs) if any */}
+              {advisoryInfoNotes.length > 0 && (
+                <p style={{ fontSize: "0.82rem", color: "var(--text-muted)", maxWidth: "560px", margin: "0 auto 1.5rem" }}>
+                  Note: {advisoryInfoNotes.map((n) => n.title).join(" · ")} (kept as-is in your data).
+                </p>
+              )}
+
+              <div style={{ display: "flex", justifyContent: "center", gap: "0.75rem", flexWrap: "wrap" }}>
+                {totalActionable > 0 && (
                   <button
-                    className="btn btn-primary"
-                    style={{ fontSize: "0.84rem", padding: "0.5rem 1.1rem", display: "inline-flex", alignItems: "center", gap: "0.45rem" }}
-                    onClick={() => handleDownloadCleanedReport("xlsx")}
-                    title="Download cleaned report as Excel spreadsheet (.xlsx)"
-                  >
-                    <span>📊 Download Cleaned Excel (.xlsx)</span>
-                  </button>
-                  <button
+                    type="button"
                     className="btn btn-secondary"
-                    style={{ fontSize: "0.84rem", padding: "0.5rem 1rem", display: "inline-flex", alignItems: "center", gap: "0.45rem" }}
-                    onClick={() => handleDownloadCleanedReport("csv")}
-                    title="Download cleaned report as standard CSV file (.csv)"
-                  >
-                    <span>📄 Download CSV</span>
-                  </button>
-                </div>
-              </div>
-
-              {/* Readiness Card & Non-blocking Disclosure */}
-              <div
-                style={{
-                  background: pendingCount === 0 ? "rgba(16, 185, 129, 0.08)" : "rgba(245, 158, 11, 0.08)",
-                  border: `1px solid ${pendingCount === 0 ? "rgba(16, 185, 129, 0.3)" : "rgba(245, 158, 11, 0.3)"}`,
-                  borderRadius: "var(--radius-md)",
-                  padding: "1.5rem"
-                }}
-              >
-                <div style={{ display: "flex", justifyContent: "space-between", alignItems: "center", flexWrap: "wrap", gap: "1rem" }}>
-                  <div>
-                    <h4 style={{ fontSize: "1.1rem", fontWeight: 700, color: pendingCount === 0 ? "var(--accent-emerald)" : "var(--accent-amber)" }}>
-                      {pendingCount === 0 ? "✓ Dataset Cleaned & Verified for Analysis" : "⚠️ Review Incomplete"}
-                    </h4>
-                    <p style={{ fontSize: "0.88rem", color: "var(--text-primary)", marginTop: "0.3rem", maxWidth: "600px" }}>
-                      {pendingCount === 0
-                        ? "All detected data quality issues have been explicitly reviewed, resolved, or approved to retain. The working dataset is verified and checkpointed."
-                        : `You have ${pendingCount} pending issues remaining. Review them before proceeding to ensure high-fidelity KPI calculations.`}
-                    </p>
-                  </div>
-
-                  <button
-                    className="btn btn-primary"
-                    disabled={pendingCount > 0}
                     onClick={() => {
-                      if (pendingCount > 0) {
-                        setActionError(`Cannot confirm readiness: ${pendingCount} issue(s) are still pending review. Please resolve, skip, or keep as-is all issues before proceeding.`);
-                        return;
-                      }
-                      if (onConfirmReadiness) {
-                        onConfirmReadiness();
-                      }
+                      resetIssueTransientState();
+                      setCurrentIssueIndex(0);
+                      setReviewCompleted(false);
                     }}
-                    title={pendingCount > 0 ? `Cannot confirm readiness: ${pendingCount} pending issues remaining` : "Confirm dataset is ready and proceed to theme selection"}
                   >
-                    Confirm Readiness →
+                    ← Review Issues Again
                   </button>
-                </div>
+                )}
+                <button
+                  type="button"
+                  className="btn btn-secondary"
+                  onClick={() => handleDownloadCleanedReport("xlsx")}
+                >
+                  📥 Download Clean Excel
+                </button>
+                <button
+                  type="button"
+                  className="btn btn-secondary"
+                  onClick={() => handleDownloadCleanedReport("csv")}
+                >
+                  📄 Download CSV
+                </button>
+                <button
+                  id="header-confirm-readiness-btn"
+                  type="button"
+                  className="btn btn-primary"
+                  style={{ background: "var(--accent-emerald)", fontWeight: 700 }}
+                  onClick={() => {
+                    if (onConfirmReadiness) onConfirmReadiness();
+                  }}
+                >
+                  Continue to Dashboard →
+                </button>
               </div>
             </div>
           )}
         </div>
       )}
 
-      {/* TAB 2: DATA & SCHEMA EXPLORER */}
-      {activeTab === "explorer" && (
+      {/* ADVANCED TAB: RAW DATA & COLUMNS */}
+      {showAdvanced && activeTab === "explorer" && (
         <div>
-          {/* Logical Fingerprint Banner */}
           <div className="card" style={{ padding: "1.25rem 1.5rem", marginBottom: "1.5rem" }}>
             <div style={{ display: "flex", justifyContent: "space-between", alignItems: "center", flexWrap: "wrap", gap: "1rem" }}>
               <div>
                 <div style={{ fontSize: "0.8rem", textTransform: "uppercase", color: "var(--text-muted)", fontWeight: 600 }}>
-                  Deterministic Logical Data Fingerprint (DL-014, T-02)
+                  Dataset Verification Fingerprint
                 </div>
                 <div style={{ fontSize: "0.8rem", color: "var(--text-secondary)", marginTop: "0.2rem" }}>
-                  Canonical binary TLV hash verifying exact schema and cell states across restarts.
+                  Unique hash verifying exact schema and cell states.
                 </div>
               </div>
-
               <div style={{ display: "flex", alignItems: "center", gap: "0.75rem" }}>
                 <div className="fingerprint-box">
                   <code>{inspection.logical_fingerprint}</code>
@@ -1439,21 +1125,19 @@ export const InspectionView: React.FC<InspectionViewProps> = ({
             </div>
           </div>
 
-          {/* Column Schema & Type Inspection */}
           <div className="card" style={{ marginBottom: "1.5rem" }}>
             <h3 style={{ fontSize: "1.1rem", fontWeight: 600, marginBottom: "1rem" }}>
-              Schema & Type Inspection
+              Columns Overview ({inspection.column_count})
             </h3>
-
             <div className="table-wrapper">
               <table className="data-table">
                 <thead>
                   <tr>
                     <th>#</th>
                     <th>Column Name</th>
-                    <th>Detected Type</th>
-                    <th>Null Count</th>
-                    <th>Null Percentage</th>
+                    <th>Type</th>
+                    <th>Blank Cells</th>
+                    <th>Blank %</th>
                     <th>Status</th>
                   </tr>
                 </thead>
@@ -1463,7 +1147,6 @@ export const InspectionView: React.FC<InspectionViewProps> = ({
                     const wasRenamed = headerMeta?.was_renamed || false;
                     const isEmpty = col.null_percentage === 100;
                     const isHighNull = col.null_percentage > 30;
-
                     return (
                       <tr key={idx}>
                         <td style={{ color: "var(--text-muted)", fontFamily: "var(--font-mono)", fontSize: "0.8rem" }}>
@@ -1503,7 +1186,7 @@ export const InspectionView: React.FC<InspectionViewProps> = ({
                           {isEmpty ? (
                             <span className="badge" style={{ background: "rgba(244,63,94,0.15)", color: "#fda4af" }}>Empty</span>
                           ) : isHighNull ? (
-                            <span className="badge" style={{ background: "rgba(245,158,11,0.15)", color: "#fcd34d" }}>High Nulls</span>
+                            <span className="badge" style={{ background: "rgba(245,158,11,0.15)", color: "#fcd34d" }}>Many Blanks</span>
                           ) : (
                             <span className="badge" style={{ background: "rgba(16,185,129,0.15)", color: "#6ee7b7" }}>Valid</span>
                           )}
@@ -1516,15 +1199,10 @@ export const InspectionView: React.FC<InspectionViewProps> = ({
             </div>
           </div>
 
-          {/* Active Data Preview (First 10 Rows) */}
           <div className="card">
             <h3 style={{ fontSize: "1.1rem", fontWeight: 600, marginBottom: "0.5rem" }}>
-              Active Data Preview (First 10 Rows)
+              Sample Rows (First 10)
             </h3>
-            <p style={{ fontSize: "0.85rem", color: "var(--text-secondary)", marginBottom: "1rem" }}>
-              Direct inspection of working dataset state (State {stateIndex}).
-            </p>
-
             {inspection.sample_rows && inspection.sample_rows.length > 0 ? (
               <div className="table-wrapper">
                 <table className="data-table">
@@ -1547,7 +1225,7 @@ export const InspectionView: React.FC<InspectionViewProps> = ({
                           return (
                             <td key={colIdx} style={{ fontFamily: typeof val === "number" ? "var(--font-mono)" : "inherit" }}>
                               {val === null || val === undefined ? (
-                                <span className="null-pill">null</span>
+                                <span className="null-pill">blank</span>
                               ) : typeof val === "boolean" ? (
                                 <span style={{ color: val ? "var(--accent-emerald)" : "var(--accent-rose)", fontWeight: 600 }}>
                                   {val ? "true" : "false"}
@@ -1569,36 +1247,80 @@ export const InspectionView: React.FC<InspectionViewProps> = ({
               </div>
             )}
           </div>
+
+          {/* Checks Performed & Limitations Disclosure inside Details & Export (Fix 5) */}
+          {(checksPerformed.length > 0 || checksNotPerformed.length > 0 || profilingLimitations.length > 0) && (
+            <div style={{ display: "grid", gridTemplateColumns: "repeat(auto-fit, minmax(320px, 1fr))", gap: "1.5rem", marginTop: "1.5rem" }}>
+              <div className="card">
+                <h4 style={{ fontSize: "0.95rem", fontWeight: 700, color: "var(--accent-emerald)", marginBottom: "0.75rem" }}>
+                  ✓ Validation Checks Performed ({checksPerformed.length})
+                </h4>
+                <ul style={{ listStyle: "none", display: "flex", flexDirection: "column", gap: "0.4rem" }}>
+                  {checksPerformed.map((chk, idx) => (
+                    <li key={idx} style={{ fontSize: "0.82rem", color: "var(--text-secondary)", display: "flex", gap: "0.5rem" }}>
+                      <span style={{ color: "var(--accent-emerald)" }}>•</span>
+                      <span>{chk}</span>
+                    </li>
+                  ))}
+                </ul>
+              </div>
+
+              <div className="card">
+                <h4 style={{ fontSize: "0.95rem", fontWeight: 700, color: "var(--accent-amber)", marginBottom: "0.75rem" }}>
+                  ⚠️ Checks Not Performed & Limitations
+                </h4>
+                {checksNotPerformed.length > 0 && (
+                  <ul style={{ listStyle: "none", display: "flex", flexDirection: "column", gap: "0.4rem", marginBottom: "0.75rem" }}>
+                    {checksNotPerformed.map((chk, idx) => (
+                      <li key={idx} style={{ fontSize: "0.82rem", color: "var(--text-secondary)", display: "flex", gap: "0.5rem" }}>
+                        <span style={{ color: "var(--accent-amber)" }}>•</span>
+                        <span>{chk}</span>
+                      </li>
+                    ))}
+                  </ul>
+                )}
+                {profilingLimitations.length > 0 && (
+                  <ul style={{ listStyle: "none", display: "flex", flexDirection: "column", gap: "0.4rem" }}>
+                    {profilingLimitations.map((lim, idx) => (
+                      <li key={idx} style={{ fontSize: "0.82rem", color: "var(--text-muted)", display: "flex", gap: "0.5rem" }}>
+                        <span>•</span>
+                        <span>{lim}</span>
+                      </li>
+                    ))}
+                  </ul>
+                )}
+              </div>
+            </div>
+          )}
         </div>
       )}
 
-      {/* TAB 3: AUDIT HISTORY & RECOVERY */}
-      {activeTab === "history" && (
+      {/* ADVANCED TAB: CHANGE HISTORY */}
+      {showAdvanced && activeTab === "history" && (
         <div className="card">
           <div style={{ display: "flex", justifyContent: "space-between", alignItems: "center", marginBottom: "1.25rem" }}>
             <div>
               <h3 style={{ fontSize: "1.2rem", fontWeight: 700 }}>
-                Operations Audit Trail & Recovery Checkpoints
+                Change History & Undo Checkpoints
               </h3>
               <p style={{ fontSize: "0.85rem", color: "var(--text-secondary)", marginTop: "0.2rem" }}>
-                Append-only log of every transformation, parameters, timestamps, and before/after fingerprints.
+                Every change you applied, with timestamps and instant undo support.
               </p>
             </div>
-
             {stateIndex > 0 && (
               <button className="btn btn-secondary" onClick={handleUndo} disabled={isUndoing}>
-                {isUndoing ? "Reverting..." : "↺ Undo Last Operation"}
+                {isUndoing ? "Undoing..." : "↺ Undo Last Change"}
               </button>
             )}
           </div>
 
           {isLoadingHistory ? (
             <div style={{ padding: "2rem", textAlign: "center", color: "var(--text-muted)" }}>
-              Loading audit log...
+              Loading change history...
             </div>
           ) : historyItems.length === 0 ? (
             <div style={{ padding: "2rem", textAlign: "center", color: "var(--text-muted)" }}>
-              Dataset is currently at initial State 0. No transformations applied yet.
+              No changes applied yet.
             </div>
           ) : (
             <div className="history-timeline">
@@ -1609,40 +1331,22 @@ export const InspectionView: React.FC<InspectionViewProps> = ({
                     <div>
                       <div style={{ display: "flex", alignItems: "center", gap: "0.6rem" }}>
                         <span className="badge badge-phase">
-                          State {item.state_from} → State {item.state_to}
-                        </span>
-                        <span
-                          className="badge"
-                          style={{
-                            background: item.status === "APPLIED" ? "rgba(16, 185, 129, 0.15)" : "rgba(244, 63, 94, 0.15)",
-                            color: item.status === "APPLIED" ? "#6ee7b7" : "#fda4af"
-                          }}
-                        >
-                          {item.status}
+                          Step {item.state_to}
                         </span>
                         <span style={{ fontWeight: 600, fontSize: "0.95rem" }}>
-                          {item.action ? item.action.toUpperCase() : "MUTATION"}
+                          {item.summary || item.action || `Change ${item.op_id}`}
                         </span>
                       </div>
-                      <p style={{ fontSize: "0.88rem", color: "var(--text-primary)", marginTop: "0.35rem" }}>
-                        {item.summary || `Operation ${item.op_id}`}
-                      </p>
                     </div>
-
                     <span style={{ fontSize: "0.75rem", color: "var(--text-muted)", fontFamily: "var(--font-mono)" }}>
                       {new Date(item.created_at).toLocaleString()}
                     </span>
                   </div>
-
-                  <div style={{ display: "flex", gap: "1rem", marginTop: "0.5rem", fontSize: "0.75rem", color: "var(--text-muted)", fontFamily: "var(--font-mono)" }}>
-                    <span>Before: {item.before_hash.slice(0, 12)}...</span>
-                    {item.expected_after_hash && (
-                      <span>After: {item.expected_after_hash.slice(0, 12)}...</span>
-                    )}
-                    {item.affected_rows !== null && item.affected_rows !== undefined && (
-                      <span style={{ color: "var(--accent-cyan)" }}>Affected: {item.affected_rows} rows</span>
-                    )}
-                  </div>
+                  {item.affected_rows !== null && item.affected_rows !== undefined && (
+                    <div style={{ marginTop: "0.4rem", fontSize: "0.78rem", color: "var(--accent-cyan)" }}>
+                      Affected rows: {item.affected_rows}
+                    </div>
+                  )}
                 </div>
               ))}
             </div>

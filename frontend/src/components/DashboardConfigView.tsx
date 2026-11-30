@@ -24,6 +24,8 @@ interface DashboardConfigViewProps {
   initialStep?: ConfigStep;
   onStepChange?: (step: ConfigStep) => void;
   onSaveDraftAndExit?: () => void;
+  initialConfig?: DashboardConfigState | null;
+  onConfigChange?: (config: DashboardConfigState) => void;
 }
 
 export type ConfigStep = "identity" | "kpis" | "charts" | "slicers" | "review";
@@ -37,6 +39,8 @@ export function DashboardConfigView({
   initialStep,
   onStepChange,
   onSaveDraftAndExit,
+  initialConfig,
+  onConfigChange,
 }: DashboardConfigViewProps) {
   const [activeStep, setActiveStepState] = useState<ConfigStep>(initialStep || "identity");
 
@@ -49,72 +53,179 @@ export function DashboardConfigView({
   const [metadataProfile, setMetadataProfile] = useState<MetadataProfileResponse | null>(null);
 
   // 1. Dashboard Identity State
-  const [dashboardTitle, setDashboardTitle] = useState<string>("Enterprise Executive Overview");
-  const [confirmedTitle, setConfirmedTitle] = useState<string>("Enterprise Executive Overview");
+  const initialTitle = initialConfig?.dashboard_title || "Enterprise Executive Overview";
+  const [dashboardTitle, setDashboardTitle] = useState<string>(initialTitle);
+  const [confirmedTitle, setConfirmedTitle] = useState<string>(initialTitle);
+  const [isTitleFinalized, setIsTitleFinalized] = useState<boolean>(
+    Boolean(initialConfig?.dashboard_title)
+  );
+  const userEditedTitleRef = useRef<boolean>(Boolean(initialConfig?.dashboard_title));
   const [titleSuggestions, setTitleSuggestions] = useState<string[]>([]);
-  const [logoChoice, setLogoChoice] = useState<"no" | "yes">("no");
-  const [logo, setLogo] = useState<DashboardLogo | null>(null);
+  const [logoChoice, setLogoChoice] = useState<"no" | "yes">(
+    initialConfig?.logo?.has_logo ? "yes" : "no"
+  );
+  const [logo, setLogo] = useState<DashboardLogo | null>(initialConfig?.logo || null);
   const [uploadingLogo, setUploadingLogo] = useState<boolean>(false);
   const logoFileInputRef = useRef<HTMLInputElement>(null);
 
   // 2. Section A: KPI Slots - starts with 1 blank card per user requirement
-  const [kpiSlots, setKpiSlots] = useState<KpiSlotConfig[]>([
-    {
-      id: "kpi-1",
-      kpi_name: "",
-      query: "",
-      status: "draft",
-      chosen_formula: "distinct_count",
-      formula_structure: "simple_aggregation",
-      operand_1: {
-        source_table: "active_dataset",
-        column: inspection.columns[0]?.name || "",
-        operation: "distinct_count",
-        filters: [],
-      },
-      operand_2: null,
-      multiplier: 100.0,
-      field_mappings: { entity_column: inspection.columns[0]?.name || "" },
-      filters: [],
-      units: "count",
-      precision: 0,
-      approved: false,
-    },
-  ]);
+  const [kpiSlots, setKpiSlots] = useState<KpiSlotConfig[]>(
+    initialConfig?.kpi_slots && initialConfig.kpi_slots.length > 0
+      ? initialConfig.kpi_slots
+      : [
+          {
+            id: "kpi-1",
+            kpi_name: "",
+            query: "",
+            status: "draft",
+            chosen_formula: "distinct_count",
+            formula_structure: "simple_aggregation",
+            operand_1: {
+              source_table: "active_dataset",
+              column: inspection.columns[0]?.name || "",
+              operation: "distinct_count",
+              filters: [],
+            },
+            operand_2: null,
+            multiplier: 100.0,
+            field_mappings: { entity_column: inspection.columns[0]?.name || "" },
+            filters: [],
+            units: "count",
+            precision: 0,
+            approved: false,
+          },
+        ]
+  );
   const [interpretingKpiId, setInterpretingKpiId] = useState<string | null>(null);
   const [calculatingKpiId, setCalculatingKpiId] = useState<string | null>(null);
   const [previewingKpiId, setPreviewingKpiId] = useState<string | null>(null);
+  const [kpiGuideStep, setKpiGuideStep] = useState<Record<string, 1 | 2 | 3 | 4>>({});
+  const [showAllFieldsIds, setShowAllFieldsIds] = useState<Record<string, boolean>>({});
+  const [showFormatOptionsIds, setShowFormatOptionsIds] = useState<Record<string, boolean>>({});
   const [columnValuesCache, setColumnValuesCache] = useState<Record<string, string[]>>({});
   const liveAssistDebounceRef = useRef<Record<string, any>>({});
+  const manualEditLockRef = useRef<Record<string, boolean>>({});
+
+  const getGuideStep = (slot: KpiSlotConfig): 1 | 2 | 3 | 4 => {
+    if (kpiGuideStep[slot.id]) return kpiGuideStep[slot.id];
+    return slot.status === "validated" ? 4 : 1;
+  };
+
+  const setGuideStep = (slotId: string, step: 1 | 2 | 3 | 4) => {
+    setKpiGuideStep((prev) => ({ ...prev, [slotId]: step }));
+  };
 
   // 3. Section B: Chart Slots
-  const [chartSlots, setChartSlots] = useState<ChartSlotConfig[]>([
-    {
-      id: "chart-1",
-      title: "Revenue by Department",
-      selected_fields: [],
-      status: "draft",
-    },
-    {
-      id: "chart-2",
-      title: "Attrition Analysis by Department",
-      selected_fields: [],
-      status: "draft",
-    },
-  ]);
+  const [chartSlots, setChartSlots] = useState<ChartSlotConfig[]>(
+    initialConfig?.chart_slots && initialConfig.chart_slots.length > 0
+      ? initialConfig.chart_slots
+      : [
+          {
+            id: "chart-1",
+            title: "Revenue by Department",
+            selected_fields: [],
+            status: "draft",
+          },
+          {
+            id: "chart-2",
+            title: "Attrition Analysis by Department",
+            selected_fields: [],
+            status: "draft",
+          },
+        ]
+  );
   const [recommendingChartId, setRecommendingChartId] = useState<string | null>(null);
 
   // 4. Section C: Slicers
   const [candidateSlicers, setCandidateSlicers] = useState<SlicerCandidate[]>([]);
-  const [selectedSlicers, setSelectedSlicers] = useState<SlicerConfig[]>([]);
+  const [selectedSlicers, setSelectedSlicers] = useState<SlicerConfig[]>(
+    initialConfig?.selected_slicers && initialConfig.selected_slicers.length > 0
+      ? initialConfig.selected_slicers
+      : []
+  );
   const [customSlicerCol, setCustomSlicerCol] = useState<string>("");
-  const [customSlicerControl, setCustomSlicerControl] = useState<"chips" | "list" | "multi_select" | "date_range" | "dropdown">("chips");
 
   // 5. Section D: Review & Validation
   const [validationReport, setValidationReport] = useState<ValidationReport | null>(null);
   const [savingConfig, setSavingConfig] = useState<boolean>(false);
   const [saveSuccessMessage, setSaveSuccessMessage] = useState<string | null>(null);
   const [isConfigConfirmed, setIsConfigConfirmed] = useState<boolean>(false);
+  const hasHydratedRef = useRef<boolean>(Boolean(initialConfig));
+  const autoSaveTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
+
+  const buildCurrentConfig = (overrides?: Partial<DashboardConfigState>): DashboardConfigState => ({
+    dataset_id: inspection.dataset_id,
+    theme_id: theme.id,
+    dashboard_title: confirmedTitle || dashboardTitle,
+    logo: logo,
+    kpi_slots: kpiSlots,
+    chart_slots: chartSlots,
+    selected_slicers: selectedSlicers,
+    shared_filter_policy: {
+      description: "All compatible KPI cards and charts respond to selected slicers.",
+      apply_to_kpis: true,
+      apply_to_charts: true,
+    },
+    ...overrides,
+  });
+
+  const persistConfigSilently = async (snapshot: DashboardConfigState, stepOverride?: ConfigStep) => {
+    try {
+      await fetch(`${API_BASE_URL}/api/datasets/${inspection.dataset_id}/config`, {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({
+          theme_id: snapshot.theme_id,
+          dashboard_title: snapshot.dashboard_title,
+          logo: snapshot.logo,
+          kpi_slots: snapshot.kpi_slots,
+          chart_slots: snapshot.chart_slots,
+          selected_slicers: snapshot.selected_slicers,
+          shared_filter_policy: snapshot.shared_filter_policy,
+        }),
+      });
+      await fetch(`${API_BASE_URL}/api/projects/save`, {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({
+          project_id: inspection.dataset_id,
+          name: snapshot.dashboard_title || inspection.dataset_name || "Executive Dashboard",
+          dataset_id: inspection.dataset_id,
+          stage: "dashboard_config",
+          status: "draft",
+          config_substep: stepOverride || activeStep,
+          theme_id: snapshot.theme_id,
+          row_count: inspection.row_count,
+          column_count: inspection.column_count,
+          original_filename: inspection.original_filename,
+          inspection_data: inspection,
+          dashboard_config: snapshot,
+        }),
+      });
+    } catch {
+      // Non-blocking background auto-save
+    }
+  };
+
+  // Continuously sync live config to parent App state & auto-save to backend
+  useEffect(() => {
+    if (!hasHydratedRef.current) return;
+    const snapshot = buildCurrentConfig();
+    onConfigChange?.(snapshot);
+
+    if (autoSaveTimerRef.current) {
+      clearTimeout(autoSaveTimerRef.current);
+    }
+    autoSaveTimerRef.current = setTimeout(() => {
+      persistConfigSilently(snapshot);
+    }, 600);
+
+    return () => {
+      if (autoSaveTimerRef.current) {
+        clearTimeout(autoSaveTimerRef.current);
+      }
+    };
+  }, [confirmedTitle, dashboardTitle, logo, kpiSlots, chartSlots, selectedSlicers, theme.id]);
 
   // --------------------------------------------------------------------------
   // INITIAL DATA FETCHING
@@ -133,7 +244,40 @@ export function DashboardConfigView({
           if (isMounted) setMetadataProfile(metaData);
         }
 
-        // Fetch dashboard title suggestions
+        // Fetch any existing saved config first so we never overwrite saved user choices
+        let loadedCfg: any = null;
+        const cfgRes = await fetch(
+          `${API_BASE_URL}/api/datasets/${inspection.dataset_id}/config`
+        );
+        if (cfgRes.ok) {
+          const cfgData = await cfgRes.json();
+          if (isMounted && cfgData.status === "loaded" && cfgData.config) {
+            loadedCfg = cfgData.config;
+            if (!initialConfig?.dashboard_title && !userEditedTitleRef.current && loadedCfg.dashboard_title) {
+              setDashboardTitle(loadedCfg.dashboard_title);
+              setConfirmedTitle(loadedCfg.dashboard_title);
+              setIsTitleFinalized(true);
+            }
+            if (!initialConfig?.logo && loadedCfg.logo) {
+              setLogo(loadedCfg.logo);
+              setLogoChoice(loadedCfg.logo.has_logo ? "yes" : "no");
+            }
+            if ((!initialConfig?.kpi_slots || initialConfig.kpi_slots.length === 0) && loadedCfg.kpi_slots?.length > 0) {
+              setKpiSlots(loadedCfg.kpi_slots);
+            }
+            if ((!initialConfig?.chart_slots || initialConfig.chart_slots.length === 0) && loadedCfg.chart_slots?.length > 0) {
+              setChartSlots(loadedCfg.chart_slots);
+            }
+            if ((!initialConfig?.selected_slicers || initialConfig.selected_slicers.length === 0) && loadedCfg.selected_slicers?.length > 0) {
+              setSelectedSlicers(loadedCfg.selected_slicers);
+            }
+            if (cfgData.validation) {
+              setValidationReport(cfgData.validation);
+            }
+          }
+        }
+
+        // Fetch dashboard title suggestions (only apply default if user hasn't set/saved one)
         const titleRes = await fetch(
           `${API_BASE_URL}/api/datasets/${inspection.dataset_id}/titles/suggestions`
         );
@@ -141,12 +285,17 @@ export function DashboardConfigView({
           const tData = await titleRes.json();
           if (isMounted && tData.suggestions?.length > 0) {
             setTitleSuggestions(tData.suggestions);
-            setDashboardTitle(tData.suggestions[0]);
-            setConfirmedTitle(tData.suggestions[0]);
+            const hasSavedTitle = Boolean(
+              initialConfig?.dashboard_title || loadedCfg?.dashboard_title || userEditedTitleRef.current
+            );
+            if (!hasSavedTitle) {
+              setDashboardTitle(tData.suggestions[0]);
+              setConfirmedTitle(tData.suggestions[0]);
+            }
           }
         }
 
-        // Fetch slicer candidates
+        // Fetch slicer candidates (only apply default 2 slicers if none saved yet)
         const slicerRes = await fetch(
           `${API_BASE_URL}/api/datasets/${inspection.dataset_id}/slicers/candidates`
         );
@@ -154,50 +303,30 @@ export function DashboardConfigView({
           const sData = await slicerRes.json();
           if (isMounted) {
             setCandidateSlicers(sData.candidates || []);
-            const initialSlicers: SlicerConfig[] = (sData.candidates || [])
-              .slice(0, 2)
-              .map((c: SlicerCandidate) => ({
-                column: c.column,
-                field_type: c.field_type,
-                control_type: c.recommended_control,
-                handle_nulls: "exclude",
-                default_selection: "all",
-              }));
-            setSelectedSlicers(initialSlicers);
-          }
-        }
-
-        // Fetch any existing saved config
-        const cfgRes = await fetch(
-          `${API_BASE_URL}/api/datasets/${inspection.dataset_id}/config`
-        );
-        if (cfgRes.ok) {
-          const cfgData = await cfgRes.json();
-          if (isMounted && cfgData.status === "loaded" && cfgData.config) {
-            if (cfgData.config.dashboard_title) {
-              setDashboardTitle(cfgData.config.dashboard_title);
-              setConfirmedTitle(cfgData.config.dashboard_title);
-            }
-            if (cfgData.config.logo) {
-              setLogo(cfgData.config.logo);
-              setLogoChoice(cfgData.config.logo.has_logo ? "yes" : "no");
-            }
-            if (cfgData.config.kpi_slots?.length > 0) {
-              setKpiSlots(cfgData.config.kpi_slots);
-            }
-            if (cfgData.config.chart_slots?.length > 0) {
-              setChartSlots(cfgData.config.chart_slots);
-            }
-            if (cfgData.config.selected_slicers?.length > 0) {
-              setSelectedSlicers(cfgData.config.selected_slicers);
-            }
-            if (cfgData.validation) {
-              setValidationReport(cfgData.validation);
+            const hasSavedSlicers = Boolean(
+              (initialConfig?.selected_slicers && initialConfig.selected_slicers.length > 0) ||
+                (loadedCfg?.selected_slicers && loadedCfg.selected_slicers.length > 0)
+            );
+            if (!hasSavedSlicers) {
+              const initialSlicers: SlicerConfig[] = (sData.candidates || [])
+                .slice(0, 2)
+                .map((c: SlicerCandidate) => ({
+                  column: c.column,
+                  field_type: c.field_type,
+                  control_type: c.recommended_control,
+                  handle_nulls: "exclude",
+                  default_selection: "all",
+                }));
+              setSelectedSlicers(initialSlicers);
             }
           }
         }
       } catch (err) {
         console.error("Error initializing dashboard configuration:", err);
+      } finally {
+        if (isMounted) {
+          hasHydratedRef.current = true;
+        }
       }
     }
 
@@ -222,20 +351,88 @@ export function DashboardConfigView({
       })
       .map((c) => c.name);
 
+  // Friendly starter examples derived directly from dataset columns (minimal cognitive load)
+  const quickKpiSuggestions = React.useMemo(() => {
+    const suggestions: string[] = [];
+    const hasEmployeeId = availableColumns.some((c) => c.toLowerCase().includes("emp"));
+    suggestions.push(hasEmployeeId ? "Total Employees" : "Total Records");
+
+    const hasGender = availableColumns.some((c) => c.toLowerCase().includes("gender"));
+    if (hasGender) {
+      suggestions.push("Female Employees");
+    }
+
+    const attritionCol = availableColumns.find((c) =>
+      ["attrition", "churn", "turnover"].some((k) => c.toLowerCase().includes(k))
+    );
+    if (attritionCol) {
+      suggestions.push(
+        attritionCol.toLowerCase().includes("churn") ? "Churn Rate" : "Attrition Rate"
+      );
+    }
+
+    const measureCol =
+      numericColumns.find((c) =>
+        ["salary", "income", "revenue", "sales", "amount", "price"].some((k) =>
+          c.toLowerCase().includes(k)
+        )
+      ) ||
+      numericColumns.find(
+        (c) => !["id", "_id", "code", "number", "key", "count"].some((s) => c.toLowerCase().endsWith(s))
+      );
+
+    if (measureCol) {
+      suggestions.push(`Average ${measureCol}`);
+    }
+    return suggestions.slice(0, 4);
+  }, [availableColumns, numericColumns]);
+
+  const formatFriendlyOp = (op?: string): string => {
+    switch (op) {
+      case "distinct_count":
+        return "Count Unique";
+      case "count":
+        return "Count All Rows";
+      case "sum":
+        return "Total (Sum)";
+      case "average":
+        return "Average";
+      case "min":
+        return "Lowest (Min)";
+      case "max":
+        return "Highest (Max)";
+      default:
+        return op || "Calculate";
+    }
+  };
+
   // --------------------------------------------------------------------------
   // STEP 1: DASHBOARD IDENTITY & LOGO HANDLERS
   // --------------------------------------------------------------------------
   const handleSelectTitleSuggestion = (sug: string) => {
+    userEditedTitleRef.current = true;
     setDashboardTitle(sug);
     setConfirmedTitle(sug);
+    setIsTitleFinalized(true);
+    const snapshot = buildCurrentConfig({ dashboard_title: sug });
+    onConfigChange?.(snapshot);
+    persistConfigSilently(snapshot, "identity");
   };
 
-  const handleConfirmTitle = () => {
-    if (!dashboardTitle.trim()) {
+  const handleConfirmTitle = (): boolean => {
+    const trimmed = dashboardTitle.trim();
+    if (!trimmed) {
       alert("Please enter a valid dashboard title.");
-      return;
+      return false;
     }
-    setConfirmedTitle(dashboardTitle.trim());
+    userEditedTitleRef.current = true;
+    setDashboardTitle(trimmed);
+    setConfirmedTitle(trimmed);
+    setIsTitleFinalized(true);
+    const snapshot = buildCurrentConfig({ dashboard_title: trimmed });
+    onConfigChange?.(snapshot);
+    persistConfigSilently(snapshot);
+    return true;
   };
 
   const handleLogoFileChange = async (e: React.ChangeEvent<HTMLInputElement>) => {
@@ -277,12 +474,16 @@ export function DashboardConfigView({
       // Read as Data URL for instant resilient preview
       const reader = new FileReader();
       reader.onload = (loadEvent) => {
-        setLogo({
+        const newLogo: DashboardLogo = {
           has_logo: true,
           filename: file.name,
           logo_url: res.logo_url,
           data_url: loadEvent.target?.result as string,
-        });
+        };
+        setLogo(newLogo);
+        const snapshot = buildCurrentConfig({ logo: newLogo });
+        onConfigChange?.(snapshot);
+        persistConfigSilently(snapshot);
       };
       reader.readAsDataURL(file);
     } catch (err: any) {
@@ -303,6 +504,9 @@ export function DashboardConfigView({
     }
     setLogo(null);
     if (logoFileInputRef.current) logoFileInputRef.current.value = "";
+    const snapshot = buildCurrentConfig({ logo: null });
+    onConfigChange?.(snapshot);
+    persistConfigSilently(snapshot);
   };
 
   // --------------------------------------------------------------------------
@@ -368,9 +572,12 @@ export function DashboardConfigView({
     setKpiSlots(copy);
   };
 
-  const handleKpiFieldChange = (id: string, updates: Partial<KpiSlotConfig>) => {
-    setKpiSlots(
-      kpiSlots.map((k) => {
+  const handleKpiFieldChange = (id: string, updates: Partial<KpiSlotConfig>, fromUserManualEdit = false) => {
+    if (fromUserManualEdit) {
+      manualEditLockRef.current[id] = true;
+    }
+    setKpiSlots((prev) =>
+      prev.map((k) => {
         if (k.id !== id) return k;
         const isDefinitionChange =
           "query" in updates ||
@@ -401,7 +608,39 @@ export function DashboardConfigView({
     );
   };
 
-  const triggerAiInterpretation = async (slotId: string, query: string) => {
+  const previewFormulaSpecQuietly = async (slotId: string, formulaSpec: Record<string, any>) => {
+    setPreviewingKpiId(slotId);
+    try {
+      const resp = await fetch(
+        `${API_BASE_URL}/api/datasets/${inspection.dataset_id}/kpis/calculate`,
+        {
+          method: "POST",
+          headers: { "Content-Type": "application/json" },
+          body: JSON.stringify({ formula_spec: formulaSpec, approved: false, preview: true }),
+        }
+      );
+      if (resp.ok) {
+        const res = await resp.json();
+        setKpiSlots((prev) =>
+          prev.map((k) =>
+            k.id === slotId
+              ? {
+                  ...k,
+                  preview_result: res,
+                  plain_language_formula: res.plain_language_formula,
+                }
+              : k
+          )
+        );
+      }
+    } catch {
+      // Quiet preview — user can still inspect or click Refresh
+    } finally {
+      setPreviewingKpiId((curr) => (curr === slotId ? null : curr));
+    }
+  };
+
+  const triggerAiInterpretation = async (slotId: string, query: string, forceApply = false) => {
     const q = query.trim();
     if (!q) return;
     setInterpretingKpiId(slotId);
@@ -417,7 +656,7 @@ export function DashboardConfigView({
       if (!resp.ok) throw new Error("KPI interpretation failed");
       const proposal = await resp.json();
 
-      // Prefetch column values for any filter columns
+      // Prefetch column values for any filter columns so dropdowns populate immediately
       if (proposal.operand_1?.filters) {
         proposal.operand_1.filters.forEach((f: any) => {
           if (f.column) fetchColumnValues(f.column);
@@ -432,28 +671,25 @@ export function DashboardConfigView({
         fetchColumnValues(proposal.filters[0].column);
       }
 
-      // Title suggestions
-      let displaySuggestions: string[] = [];
-      try {
-        const titleResp = await fetch(
-          `${API_BASE_URL}/api/datasets/${inspection.dataset_id}/kpis/titles`,
-          {
-            method: "POST",
-            headers: { "Content-Type": "application/json" },
-            body: JSON.stringify({ kpi_query: q }),
-          }
-        );
-        if (titleResp.ok) {
-          const tJson = await titleResp.json();
-          displaySuggestions = tJson.suggestions || [];
-        }
-      } catch {
-        // fallback
+      const isLockedByUser = Boolean(manualEditLockRef.current[slotId]) && !forceApply;
+      if (forceApply) {
+        manualEditLockRef.current[slotId] = false;
       }
 
       setKpiSlots((prev) =>
         prev.map((k) => {
           if (k.id !== slotId) return k;
+          // Preserve user's manual formula if they already edited fields, while still updating AI coach hints
+          if (isLockedByUser) {
+            return {
+              ...k,
+              query: q,
+              ai_discovery_summary: proposal.ai_discovery_summary || proposal.interpretation,
+              clarification_questions: proposal.clarification_questions || [],
+              candidate_approaches: proposal.candidate_approaches || [],
+              guided_hints: proposal.guided_hints,
+            };
+          }
           return {
             ...k,
             query: q,
@@ -466,6 +702,7 @@ export function DashboardConfigView({
             grain_context: proposal.grain_context,
             clarification_questions: proposal.clarification_questions || [],
             candidate_approaches: proposal.candidate_approaches || [],
+            guided_hints: proposal.guided_hints,
             plain_language_formula: proposal.plain_language_formula,
             formula_structure: proposal.formula_structure || "simple_aggregation",
             recommended_formula: proposal.recommended_formula,
@@ -486,7 +723,6 @@ export function DashboardConfigView({
             candidate_denominators: proposal.candidate_denominators || [],
             selected_denominator: proposal.candidate_denominators?.[0]?.id || "distinct_headcount",
             known_limitations: proposal.known_limitations || [],
-            display_name_suggestions: displaySuggestions,
           };
         })
       );
@@ -498,8 +734,8 @@ export function DashboardConfigView({
   };
 
   const handleTitleChangeWithLiveAiAssist = (slotId: string, newTitle: string) => {
-    // 1. Immediately update local title state
-    handleKpiFieldChange(slotId, { kpi_name: newTitle, query: newTitle });
+    // 1. Immediately update local title state without locking formula edits
+    handleKpiFieldChange(slotId, { kpi_name: newTitle, query: newTitle }, false);
 
     // 2. Clear prior debounce timeout
     if (liveAssistDebounceRef.current[slotId]) {
@@ -512,6 +748,44 @@ export function DashboardConfigView({
         triggerAiInterpretation(slotId, newTitle);
       }, 450);
     }
+  };
+
+  const handleQuickKpiSuggestion = (suggestedName: string) => {
+    const emptySlot = kpiSlots.find((k) => !k.kpi_name.trim());
+    if (emptySlot) {
+      manualEditLockRef.current[emptySlot.id] = false;
+      setGuideStep(emptySlot.id, 1);
+      handleKpiFieldChange(emptySlot.id, { kpi_name: suggestedName, query: suggestedName }, false);
+      triggerAiInterpretation(emptySlot.id, suggestedName, true);
+      return;
+    }
+    if (kpiSlots.length >= 8) return;
+    const defaultCol = availableColumns[0] || "";
+    const newId = `kpi-${Date.now()}`;
+    const newSlot: KpiSlotConfig = {
+      id: newId,
+      kpi_name: suggestedName,
+      query: suggestedName,
+      status: "draft",
+      chosen_formula: "distinct_count",
+      formula_structure: "simple_aggregation",
+      operand_1: {
+        source_table: "active_dataset",
+        column: defaultCol,
+        operation: "distinct_count",
+        filters: [],
+      },
+      operand_2: null,
+      multiplier: 100.0,
+      field_mappings: { entity_column: defaultCol, measure_column: defaultCol },
+      filters: [],
+      units: "count",
+      precision: 0,
+      approved: false,
+    };
+    setKpiSlots((prev) => [...prev, newSlot]);
+    setGuideStep(newId, 1);
+    triggerAiInterpretation(newId, suggestedName, true);
   };
 
   const handleApplyApproach = (slotId: string, approach: any) => {
@@ -549,6 +823,7 @@ export function DashboardConfigView({
   };
 
   const handleAddFilterCondition = (slotId: string, targetOperand: "operand_1" | "operand_2") => {
+    manualEditLockRef.current[slotId] = true;
     const defaultCol = availableColumns[0] || "";
     fetchColumnValues(defaultCol);
 
@@ -588,6 +863,7 @@ export function DashboardConfigView({
     field: string,
     val: any
   ) => {
+    manualEditLockRef.current[slotId] = true;
     if (field === "column" && val) {
       fetchColumnValues(val);
     }
@@ -622,6 +898,7 @@ export function DashboardConfigView({
     targetOperand: "operand_1" | "operand_2",
     filterIndex: number
   ) => {
+    manualEditLockRef.current[slotId] = true;
     setKpiSlots((prev) =>
       prev.map((k) => {
         if (k.id !== slotId) return k;
@@ -752,34 +1029,6 @@ export function DashboardConfigView({
       );
     } finally {
       setCalculatingKpiId(null);
-    }
-  };
-
-  const handleSuggestKpiTitles = async (slotId: string, query: string) => {
-    if (!query.trim()) return;
-    try {
-      const resp = await fetch(
-        `${API_BASE_URL}/api/datasets/${inspection.dataset_id}/kpis/titles`,
-        {
-          method: "POST",
-          headers: { "Content-Type": "application/json" },
-          body: JSON.stringify({ kpi_query: query.trim() }),
-        }
-      );
-      if (resp.ok) {
-        const data = await resp.json();
-        if (data.suggestions && data.suggestions.length > 0) {
-          setKpiSlots((prev) =>
-            prev.map((k) =>
-              k.id === slotId
-                ? { ...k, display_name_suggestions: data.suggestions }
-                : k
-            )
-          );
-        }
-      }
-    } catch (e) {
-      console.error("Failed to suggest KPI titles:", e);
     }
   };
 
@@ -941,12 +1190,16 @@ export function DashboardConfigView({
       alert("Maximum 8 dashboard slicers recommended to maintain optimal visual balance.");
       return;
     }
+    const candidateMatch = candidateSlicers.find((c) => c && c.column === customSlicerCol);
     const colMetric = inspection.columns.find((c) => c.name === customSlicerCol);
-    const isDate = colMetric?.type?.toLowerCase().includes("date");
+    const isDate = Boolean(candidateMatch?.field_type === "date" || colMetric?.type?.toLowerCase().includes("date"));
+    const defaultControl: SlicerConfig["control_type"] =
+      candidateMatch?.recommended_control ||
+      (isDate ? "date_range" : (candidateMatch?.distinct_count || candidateMatch?.cardinality || 0) > 8 ? "dropdown" : "chips");
     const newSlicer: SlicerConfig = {
       column: customSlicerCol,
       field_type: isDate ? "date" : "categorical",
-      control_type: customSlicerControl,
+      control_type: defaultControl,
       handle_nulls: "exclude",
       default_selection: "all",
       selected_values: [],
@@ -1198,7 +1451,12 @@ export function DashboardConfigView({
           <div style={{ display: "flex", alignItems: "center", gap: "0.75rem" }}>
             <button
               className="btn btn-secondary"
-              onClick={onBackToTheme}
+              onClick={async () => {
+                const snapshot = buildCurrentConfig();
+                onConfigChange?.(snapshot);
+                await persistConfigSilently(snapshot);
+                onBackToTheme();
+              }}
               style={{ fontSize: "0.85rem" }}
             >
               ← Back to Theme
@@ -1335,42 +1593,44 @@ export function DashboardConfigView({
         )}
       </div>
 
-      {/* 2. Dataset Fact Disclosure Bar */}
-      <div
-        style={{
-          display: "flex",
-          alignItems: "center",
-          justifyContent: "space-between",
-          flexWrap: "wrap",
-          padding: "0.65rem 1rem",
-          background: "rgba(0,0,0,0.25)",
-          borderRadius: "var(--radius-md)",
-          border: `1px solid ${theme.palette.border}`,
-          marginBottom: "1.5rem",
-          fontSize: "0.85rem",
-          gap: "1rem",
-        }}
-      >
-        <div style={{ display: "flex", alignItems: "center", gap: "1.5rem", flexWrap: "wrap" }}>
-          <span>
-            <strong>Working Grain:</strong>{" "}
-            <span style={{ color: theme.palette.textSecondary }}>
-              {metadataProfile?.grain_description || "1 row represents 1 entity/transaction record"}
+      {/* 2. Dataset Fact Disclosure Bar (hidden on KPI Cards and Filters steps to keep screen calm) */}
+      {activeStep !== "kpis" && activeStep !== "slicers" && (
+        <div
+          style={{
+            display: "flex",
+            alignItems: "center",
+            justifyContent: "space-between",
+            flexWrap: "wrap",
+            padding: "0.65rem 1rem",
+            background: "rgba(0,0,0,0.25)",
+            borderRadius: "var(--radius-md)",
+            border: `1px solid ${theme.palette.border}`,
+            marginBottom: "1.5rem",
+            fontSize: "0.85rem",
+            gap: "1rem",
+          }}
+        >
+          <div style={{ display: "flex", alignItems: "center", gap: "1.5rem", flexWrap: "wrap" }}>
+            <span>
+              <strong>Working Grain:</strong>{" "}
+              <span style={{ color: theme.palette.textSecondary }}>
+                {metadataProfile?.grain_description || "1 row represents 1 entity/transaction record"}
+              </span>
             </span>
-          </span>
-          <span>
-            <strong>Volume:</strong>{" "}
-            <span style={{ fontFamily: "var(--font-mono)" }}>
-              {inspection.row_count.toLocaleString()} rows • {inspection.column_count} columns
+            <span>
+              <strong>Volume:</strong>{" "}
+              <span style={{ fontFamily: "var(--font-mono)" }}>
+                {inspection.row_count.toLocaleString()} rows • {inspection.column_count} columns
+              </span>
             </span>
-          </span>
+          </div>
+          <div style={{ display: "flex", alignItems: "center", gap: "0.5rem" }}>
+            <span className="badge badge-secure" style={{ fontSize: "0.75rem" }}>
+              Air-Gapped Local Inspection
+            </span>
+          </div>
         </div>
-        <div style={{ display: "flex", alignItems: "center", gap: "0.5rem" }}>
-          <span className="badge badge-secure" style={{ fontSize: "0.75rem" }}>
-            Air-Gapped Local Inspection
-          </span>
-        </div>
-      </div>
+      )}
 
       {/* ==================================================================== */}
       {/* STEP 1: DASHBOARD IDENTITY & LOGO */}
@@ -1415,7 +1675,10 @@ export function DashboardConfigView({
                 <input
                   type="text"
                   value={dashboardTitle}
-                  onChange={(e) => setDashboardTitle(e.target.value)}
+                  onChange={(e) => {
+                    userEditedTitleRef.current = true;
+                    setDashboardTitle(e.target.value);
+                  }}
                   placeholder="Enter a custom dashboard title..."
                   style={{
                     flex: 1,
@@ -1432,13 +1695,42 @@ export function DashboardConfigView({
                   }}
                 />
                 <button
+                  type="button"
                   className="btn btn-primary"
                   onClick={handleConfirmTitle}
-                  style={{ background: theme.palette.primary, fontSize: "0.9rem" }}
+                  style={{
+                    background:
+                      isTitleFinalized && confirmedTitle === dashboardTitle.trim()
+                        ? "var(--accent-emerald)"
+                        : theme.palette.primary,
+                    fontSize: "0.9rem",
+                  }}
                 >
-                  Confirm Title
+                  {isTitleFinalized && confirmedTitle === dashboardTitle.trim()
+                    ? "✓ Title Confirmed"
+                    : "Confirm Title"}
                 </button>
               </div>
+              {isTitleFinalized && confirmedTitle && (
+                <div
+                  style={{
+                    display: "inline-flex",
+                    alignItems: "center",
+                    gap: "0.5rem",
+                    padding: "0.35rem 0.75rem",
+                    marginBottom: "0.75rem",
+                    borderRadius: "var(--radius-sm)",
+                    background: "rgba(16, 185, 129, 0.12)",
+                    border: "1px solid rgba(16, 185, 129, 0.3)",
+                    color: "var(--accent-emerald)",
+                    fontSize: "0.82rem",
+                    fontWeight: 600,
+                  }}
+                >
+                  <span>✓ Finalized Headline:</span>
+                  <span style={{ color: theme.palette.textPrimary }}>{confirmedTitle}</span>
+                </div>
+              )}
 
               {/* AI Title Suggestions */}
               {titleSuggestions.length > 0 && (
@@ -1691,12 +1983,13 @@ export function DashboardConfigView({
               <button
                 className="btn btn-primary"
                 onClick={() => {
-                  handleConfirmTitle();
-                  setActiveStep("kpis");
+                  if (handleConfirmTitle()) {
+                    setActiveStep("kpis");
+                  }
                 }}
                 style={{ background: theme.palette.primary, fontSize: "0.95rem" }}
               >
-                Proceed to KPI Cards →
+                Confirm & Proceed to KPI Cards →
               </button>
             </div>
           </div>
@@ -1704,71 +1997,57 @@ export function DashboardConfigView({
       )}
 
       {/* ==================================================================== */}
-      {/* SECTION A: KPI CARD CONFIGURATION (AI-Assisted, User-Controlled) */}
+      {/* SECTION A: KPI CARD CONFIGURATION (1-by-1 Student-Friendly Coach)    */}
       {/* ==================================================================== */}
       {activeStep === "kpis" && (
         <div>
-          <div
-            style={{
-              display: "flex",
-              alignItems: "center",
-              justifyContent: "space-between",
-              marginBottom: "1rem",
-              flexWrap: "wrap",
-              gap: "0.75rem",
-            }}
-          >
-            <div>
-              <div style={{ display: "flex", alignItems: "center", gap: "0.5rem" }}>
-                <h3 style={{ fontSize: "1.25rem", fontWeight: 700, margin: 0 }}>
-                  Section A — Visual KPI Formula Builder
-                </h3>
-                <span
-                  className="badge"
-                  style={{
-                    background: "rgba(99, 102, 241, 0.15)",
-                    color: theme.palette.primary,
-                    fontSize: "0.75rem",
-                    fontWeight: 600,
-                  }}
-                >
-                  AI Recommends • User Decides • Deterministic Execution
-                </span>
-              </div>
-              <p
-                style={{
-                  fontSize: "0.85rem",
-                  color: theme.palette.textSecondary,
-                  margin: "0.25rem 0 0 0",
-                }}
-              >
-                Enter your desired metric name below. The AI inspects actual dataset columns, types, values, and grain to recommend formulas, while you retain final authority over every column, operation, filter, and approval.
-              </p>
-            </div>
+          <div style={{ marginBottom: "1.1rem" }}>
+            <h3 style={{ fontSize: "1.25rem", fontWeight: 700, margin: 0 }}>
+              Create Your KPI Cards
+            </h3>
+            <p
+              style={{
+                fontSize: "0.86rem",
+                color: theme.palette.textSecondary,
+                margin: "0.25rem 0 0.75rem 0",
+              }}
+            >
+              Type what you want to track below. Our guide walks you through 4 quick steps using your real data — you choose and confirm every step.
+            </p>
 
-            <div style={{ display: "flex", alignItems: "center", gap: "0.5rem" }}>
-              <span style={{ fontSize: "0.85rem", color: theme.palette.textSecondary }}>
-                Slot count:
-              </span>
-              <button
-                className="btn btn-secondary"
-                onClick={handleAddKpiSlot}
-                disabled={kpiSlots.length >= 8}
-                style={{ fontSize: "0.8rem", padding: "0.35rem 0.65rem" }}
-              >
-                + Add KPI Card ({kpiSlots.length}/8)
-              </button>
-            </div>
+            {/* Quick Starter Examples (1 click to try) */}
+            {quickKpiSuggestions.length > 0 && (
+              <div style={{ display: "flex", alignItems: "center", gap: "0.5rem", flexWrap: "wrap" }}>
+                <span style={{ fontSize: "0.78rem", color: theme.palette.textSecondary, fontWeight: 600 }}>
+                  Try a starter:
+                </span>
+                {quickKpiSuggestions.map((sug) => (
+                  <button
+                    key={sug}
+                    type="button"
+                    className="btn btn-secondary"
+                    style={{ fontSize: "0.78rem", padding: "0.3rem 0.75rem" }}
+                    disabled={kpiSlots.length >= 8 && !kpiSlots.some((k) => !k.kpi_name.trim())}
+                    onClick={() => handleQuickKpiSuggestion(sug)}
+                  >
+                    + {sug}
+                  </button>
+                ))}
+              </div>
+            )}
           </div>
 
           {/* Dynamic KPI Cards List */}
-          <div style={{ display: "flex", flexDirection: "column", gap: "1.25rem" }}>
+          <div style={{ display: "flex", flexDirection: "column", gap: "1.1rem" }}>
             {kpiSlots.map((slot, index) => {
               const isValidated = slot.status === "validated";
-              const isApproved = slot.approved;
               const isInterpreting = interpretingKpiId === slot.id;
               const isCalculating = calculatingKpiId === slot.id;
               const isPreviewing = previewingKpiId === slot.id;
+              const isAllMode = Boolean(showAllFieldsIds[slot.id]);
+              const isFormatOpen = Boolean(showFormatOptionsIds[slot.id]);
+              const activeGuideStep = getGuideStep(slot);
+              const hasNameOrStarted = slot.kpi_name.trim().length > 0 || Boolean(kpiGuideStep[slot.id]);
 
               const isRatioStructure =
                 slot.formula_structure === "ratio_percentage" ||
@@ -1788,50 +2067,471 @@ export function DashboardConfigView({
                 filters: [],
               };
 
+              const displayValue = slot.validated_result?.formatted_display || slot.preview_result?.formatted_display;
+              const matchedCount = slot.validated_result?.matched_rows ?? slot.preview_result?.matched_rows;
+              const totalCount = slot.validated_result?.total_dataset_rows ?? slot.preview_result?.total_dataset_rows;
+
+              const friendlyFormula = isRatioStructure
+                ? `(${formatFriendlyOp(op1.operation)} of '${op1.column}'${op1.filters?.length ? ` where ${op1.filters.map((f) => `${f.column} = ${f.value}`).join(", ")}` : ""} ÷ ${formatFriendlyOp(op2.operation)} of '${op2.column}'${op2.filters?.length ? ` where ${op2.filters.map((f) => `${f.column} = ${f.value}`).join(", ")}` : ""}) × ${slot.multiplier ?? 100}%`
+                : `${formatFriendlyOp(op1.operation || slot.chosen_formula)} of '${op1.column}'${op1.filters?.length ? ` where ${op1.filters.map((f) => `${f.column} = ${f.value}`).join(", ")}` : ""}`;
+
+              const hints = slot.guided_hints;
+              const suggestedFilters = hints?.suggested_filters || [];
+              const firstSuggestedFilter = suggestedFilters[0];
+              const isSuggestedFilterApplied = Boolean(
+                firstSuggestedFilter &&
+                  op1.filters?.some(
+                    (f) =>
+                      f.column === firstSuggestedFilter.column &&
+                      String(f.value).toLowerCase() === String(firstSuggestedFilter.value).toLowerCase()
+                  )
+              );
+
+              const renderMeasureControls = () => (
+                <div style={{ display: "grid", gridTemplateColumns: "repeat(auto-fit, minmax(220px, 1fr))", gap: "0.75rem" }}>
+                  <div>
+                    <label style={{ display: "block", fontSize: "0.76rem", color: theme.palette.textSecondary, marginBottom: "0.3rem", fontWeight: 600 }}>
+                      {isRatioStructure ? "Top Column (What to count):" : "Pick Column:"}
+                    </label>
+                    <select
+                      value={op1.column || availableColumns[0] || ""}
+                      onChange={(e) => {
+                        const col = e.target.value;
+                        handleKpiFieldChange(
+                          slot.id,
+                          {
+                            operand_1: { ...op1, column: col },
+                            field_mappings: { ...slot.field_mappings, entity_column: col, measure_column: col },
+                          },
+                          true
+                        );
+                      }}
+                      style={{
+                        width: "100%",
+                        padding: "0.48rem 0.65rem",
+                        background: "var(--bg-input)",
+                        border: `1px solid ${theme.palette.border}`,
+                        borderRadius: "var(--radius-sm)",
+                        color: "var(--text-primary)",
+                        fontSize: "0.85rem",
+                      }}
+                    >
+                      {availableColumns.map((c) => (
+                        <option key={c} value={c}>
+                          {c} {numericColumns.includes(c) ? "(Number)" : ""}
+                        </option>
+                      ))}
+                    </select>
+                  </div>
+
+                  <div>
+                    <label style={{ display: "block", fontSize: "0.76rem", color: theme.palette.textSecondary, marginBottom: "0.3rem", fontWeight: 600 }}>
+                      How to Calculate:
+                    </label>
+                    <select
+                      value={op1.operation || slot.chosen_formula || "distinct_count"}
+                      onChange={(e) => {
+                        const op = e.target.value;
+                        let newUnits = slot.units;
+                        if (
+                          ["sum", "average"].includes(op) &&
+                          (op1.column.toLowerCase().includes("salary") ||
+                            op1.column.toLowerCase().includes("income") ||
+                            op1.column.toLowerCase().includes("revenue") ||
+                            op1.column.toLowerCase().includes("price") ||
+                            op1.column.toLowerCase().includes("sales"))
+                        ) {
+                          newUnits = "currency";
+                        }
+                        handleKpiFieldChange(
+                          slot.id,
+                          {
+                            chosen_formula: op,
+                            operand_1: { ...op1, operation: op },
+                            units: newUnits,
+                          },
+                          true
+                        );
+                      }}
+                      style={{
+                        width: "100%",
+                        padding: "0.48rem 0.65rem",
+                        background: "var(--bg-input)",
+                        border: `1px solid ${theme.palette.border}`,
+                        borderRadius: "var(--radius-sm)",
+                        color: "var(--text-primary)",
+                        fontSize: "0.85rem",
+                      }}
+                    >
+                      <option value="distinct_count">Count Unique (no duplicates)</option>
+                      <option value="count">Count All Rows</option>
+                      <option value="sum" disabled={!numericColumns.includes(op1.column)}>
+                        Total (Sum) {numericColumns.includes(op1.column) ? "" : "(Needs Number Column)"}
+                      </option>
+                      <option value="average" disabled={!numericColumns.includes(op1.column)}>
+                        Average {numericColumns.includes(op1.column) ? "" : "(Needs Number Column)"}
+                      </option>
+                      <option value="min" disabled={!numericColumns.includes(op1.column)}>
+                        Lowest (Min) {numericColumns.includes(op1.column) ? "" : "(Needs Number Column)"}
+                      </option>
+                      <option value="max" disabled={!numericColumns.includes(op1.column)}>
+                        Highest (Max) {numericColumns.includes(op1.column) ? "" : "(Needs Number Column)"}
+                      </option>
+                    </select>
+                  </div>
+                </div>
+              );
+
+              const renderFilterBuilder = (
+                targetOperand: "operand_1" | "operand_2",
+                filtersList: any[],
+                addLabel: string,
+                emptyLabel: string
+              ) => (
+                <div>
+                  <div style={{ display: "flex", alignItems: "center", justifyContent: "space-between", marginBottom: "0.4rem" }}>
+                    <span style={{ fontSize: "0.76rem", fontWeight: 600, color: theme.palette.accent }}>
+                      Conditions ({filtersList?.length || 0}):
+                    </span>
+                    <button
+                      type="button"
+                      className="btn btn-secondary"
+                      onClick={() => handleAddFilterCondition(slot.id, targetOperand)}
+                      style={{ fontSize: "0.75rem", padding: "0.22rem 0.6rem" }}
+                    >
+                      {addLabel}
+                    </button>
+                  </div>
+
+                  {!filtersList || filtersList.length === 0 ? (
+                    <div style={{ fontSize: "0.76rem", color: theme.palette.textSecondary, fontStyle: "italic" }}>
+                      {emptyLabel}
+                    </div>
+                  ) : (
+                    <div style={{ display: "flex", flexDirection: "column", gap: "0.45rem" }}>
+                      {filtersList.map((flt: any, fltIdx: number) => {
+                        const colVals = columnValuesCache[flt.column] || [];
+                        return (
+                          <div
+                            key={fltIdx}
+                            style={{
+                              display: "flex",
+                              alignItems: "center",
+                              gap: "0.45rem",
+                              background: "rgba(0,0,0,0.22)",
+                              padding: "0.4rem 0.6rem",
+                              borderRadius: "var(--radius-sm)",
+                              flexWrap: "wrap",
+                            }}
+                          >
+                            {fltIdx > 0 && targetOperand === "operand_1" && (
+                              <select
+                                value={flt.logic || "AND"}
+                                onChange={(e) => handleUpdateFilterCondition(slot.id, targetOperand, fltIdx, "logic", e.target.value)}
+                                style={{
+                                  padding: "0.35rem 0.45rem",
+                                  background: "var(--bg-input)",
+                                  border: `1px solid ${theme.palette.border}`,
+                                  borderRadius: "var(--radius-sm)",
+                                  color: theme.palette.primary,
+                                  fontWeight: 700,
+                                  fontSize: "0.75rem",
+                                }}
+                              >
+                                <option value="AND">AND</option>
+                                <option value="OR">OR</option>
+                              </select>
+                            )}
+
+                            <select
+                              value={flt.column || availableColumns[0] || ""}
+                              onChange={(e) => handleUpdateFilterCondition(slot.id, targetOperand, fltIdx, "column", e.target.value)}
+                              style={{
+                                padding: "0.35rem 0.5rem",
+                                background: "var(--bg-input)",
+                                border: `1px solid ${theme.palette.border}`,
+                                borderRadius: "var(--radius-sm)",
+                                color: "var(--text-primary)",
+                                fontSize: "0.8rem",
+                                minWidth: "140px",
+                              }}
+                            >
+                              {availableColumns.map((c) => (
+                                <option key={c} value={c}>{c}</option>
+                              ))}
+                            </select>
+
+                            <select
+                              value={flt.operator || "equals"}
+                              onChange={(e) => handleUpdateFilterCondition(slot.id, targetOperand, fltIdx, "operator", e.target.value)}
+                              style={{
+                                padding: "0.35rem 0.5rem",
+                                background: "var(--bg-input)",
+                                border: `1px solid ${theme.palette.border}`,
+                                borderRadius: "var(--radius-sm)",
+                                color: "var(--text-primary)",
+                                fontSize: "0.8rem",
+                              }}
+                            >
+                              <option value="equals">equals (=)</option>
+                              <option value="not_equals">not equals (≠)</option>
+                              {targetOperand === "operand_1" && (
+                                <>
+                                  <option value="in">in list</option>
+                                  <option value="greater_than">greater than (&gt;)</option>
+                                  <option value="less_than">less than (&lt;)</option>
+                                  <option value="greater_than_or_equal">greater or equal (≥)</option>
+                                  <option value="less_than_or_equal">less or equal (≤)</option>
+                                  <option value="is_null">is blank</option>
+                                  <option value="is_not_null">is not blank</option>
+                                </>
+                              )}
+                            </select>
+
+                            {!["is_null", "is_not_null"].includes(flt.operator) && (
+                              <select
+                                value={flt.value ?? ""}
+                                onChange={(e) => handleUpdateFilterCondition(slot.id, targetOperand, fltIdx, "value", e.target.value)}
+                                style={{
+                                  flex: 1,
+                                  minWidth: "140px",
+                                  padding: "0.35rem 0.5rem",
+                                  background: "var(--bg-input)",
+                                  border: `1px solid ${theme.palette.border}`,
+                                  borderRadius: "var(--radius-sm)",
+                                  color: "var(--text-primary)",
+                                  fontSize: "0.8rem",
+                                }}
+                              >
+                                <option value="">(Pick value...)</option>
+                                {colVals.map((v) => (
+                                  <option key={v} value={v}>{v}</option>
+                                ))}
+                              </select>
+                            )}
+
+                            <button
+                              type="button"
+                              onClick={() => handleRemoveFilterCondition(slot.id, targetOperand, fltIdx)}
+                              style={{
+                                background: "transparent",
+                                border: "none",
+                                color: "var(--accent-rose)",
+                                cursor: "pointer",
+                                fontSize: "0.85rem",
+                                padding: "0.2rem 0.4rem",
+                              }}
+                              title="Remove condition"
+                            >
+                              ✕
+                            </button>
+                          </div>
+                        );
+                      })}
+                    </div>
+                  )}
+                </div>
+              );
+
+              const renderDenominatorBox = () => (
+                <div
+                  style={{
+                    marginTop: "0.85rem",
+                    padding: "0.85rem",
+                    background: "rgba(255,255,255,0.03)",
+                    border: "1px solid rgba(255,255,255,0.08)",
+                    borderRadius: "var(--radius-sm)",
+                  }}
+                >
+                  <div style={{ fontSize: "0.78rem", fontWeight: 700, color: theme.palette.primary, marginBottom: "0.5rem" }}>
+                    Out of which Total? (Denominator Base)
+                  </div>
+                  <div style={{ display: "grid", gridTemplateColumns: "repeat(auto-fit, minmax(210px, 1fr))", gap: "0.75rem", marginBottom: "0.75rem" }}>
+                    <div>
+                      <label style={{ display: "block", fontSize: "0.75rem", color: theme.palette.textSecondary, marginBottom: "0.25rem", fontWeight: 600 }}>
+                        Total Base Column:
+                      </label>
+                      <select
+                        value={op2.column || availableColumns[0] || ""}
+                        onChange={(e) => {
+                          const col = e.target.value;
+                          handleKpiFieldChange(slot.id, { operand_2: { ...op2, column: col } }, true);
+                        }}
+                        style={{
+                          width: "100%",
+                          padding: "0.45rem 0.65rem",
+                          background: "var(--bg-input)",
+                          border: `1px solid ${theme.palette.border}`,
+                          borderRadius: "var(--radius-sm)",
+                          color: "var(--text-primary)",
+                          fontSize: "0.85rem",
+                        }}
+                      >
+                        {availableColumns.map((c) => (
+                          <option key={c} value={c}>{c}</option>
+                        ))}
+                      </select>
+                    </div>
+                    <div>
+                      <label style={{ display: "block", fontSize: "0.75rem", color: theme.palette.textSecondary, marginBottom: "0.25rem", fontWeight: 600 }}>
+                        How to Count Base:
+                      </label>
+                      <select
+                        value={op2.operation || "distinct_count"}
+                        onChange={(e) => {
+                          const op = e.target.value;
+                          handleKpiFieldChange(slot.id, { operand_2: { ...op2, operation: op } }, true);
+                        }}
+                        style={{
+                          width: "100%",
+                          padding: "0.45rem 0.65rem",
+                          background: "var(--bg-input)",
+                          border: `1px solid ${theme.palette.border}`,
+                          borderRadius: "var(--radius-sm)",
+                          color: "var(--text-primary)",
+                          fontSize: "0.85rem",
+                        }}
+                      >
+                        <option value="distinct_count">Count Unique (no duplicates)</option>
+                        <option value="count">Count All Rows</option>
+                      </select>
+                    </div>
+                  </div>
+
+                  {renderFilterBuilder(
+                    "operand_2",
+                    op2.filters || [],
+                    "+ Add Base Condition",
+                    "Uses everyone/all rows as the denominator base."
+                  )}
+                </div>
+              );
+
+              const renderFormatOptions = () => (
+                <div
+                  style={{
+                    display: "grid",
+                    gridTemplateColumns: "repeat(auto-fit, minmax(180px, 1fr))",
+                    gap: "0.75rem",
+                    marginTop: "0.65rem",
+                    padding: "0.75rem",
+                    background: "rgba(0,0,0,0.22)",
+                    borderRadius: "var(--radius-sm)",
+                    border: "1px solid rgba(255,255,255,0.08)",
+                  }}
+                >
+                  <div>
+                    <label style={{ display: "block", fontSize: "0.74rem", color: theme.palette.textSecondary, marginBottom: "0.25rem", fontWeight: 600 }}>
+                      Display Unit:
+                    </label>
+                    <select
+                      value={slot.units}
+                      onChange={(e) => handleKpiFieldChange(slot.id, { units: e.target.value }, true)}
+                      style={{
+                        width: "100%",
+                        padding: "0.42rem 0.5rem",
+                        background: "var(--bg-input)",
+                        border: `1px solid ${theme.palette.border}`,
+                        borderRadius: "var(--radius-sm)",
+                        color: "var(--text-primary)",
+                        fontSize: "0.82rem",
+                      }}
+                    >
+                      <option value="Employees">Employees (Count)</option>
+                      <option value="count">Count</option>
+                      <option value="currency">Currency ($)</option>
+                      <option value="percentage">Percentage (%)</option>
+                      <option value="number">Plain Number</option>
+                    </select>
+                  </div>
+
+                  <div>
+                    <label style={{ display: "block", fontSize: "0.74rem", color: theme.palette.textSecondary, marginBottom: "0.25rem", fontWeight: 600 }}>
+                      Decimal Places:
+                    </label>
+                    <select
+                      value={slot.precision}
+                      onChange={(e) => handleKpiFieldChange(slot.id, { precision: Number(e.target.value) }, true)}
+                      style={{
+                        width: "100%",
+                        padding: "0.42rem 0.5rem",
+                        background: "var(--bg-input)",
+                        border: `1px solid ${theme.palette.border}`,
+                        borderRadius: "var(--radius-sm)",
+                        color: "var(--text-primary)",
+                        fontSize: "0.82rem",
+                      }}
+                    >
+                      <option value={0}>0 (e.g. 573)</option>
+                      <option value={1}>1 (e.g. 40.8%)</option>
+                      <option value={2}>2 (e.g. $8,500.00)</option>
+                      <option value={3}>3</option>
+                    </select>
+                  </div>
+
+                  {isRatioStructure && (
+                    <div>
+                      <label style={{ display: "block", fontSize: "0.74rem", color: theme.palette.textSecondary, marginBottom: "0.25rem", fontWeight: 600 }}>
+                        Multiply Ratio By:
+                      </label>
+                      <input
+                        type="number"
+                        value={slot.multiplier ?? 100}
+                        onChange={(e) => handleKpiFieldChange(slot.id, { multiplier: Number(e.target.value) }, true)}
+                        style={{
+                          width: "100%",
+                          padding: "0.42rem 0.5rem",
+                          background: "var(--bg-input)",
+                          border: `1px solid ${theme.palette.border}`,
+                          borderRadius: "var(--radius-sm)",
+                          color: "var(--text-primary)",
+                          fontSize: "0.82rem",
+                        }}
+                      />
+                    </div>
+                  )}
+                </div>
+              );
+
               return (
                 <div
                   key={slot.id}
                   className="card"
                   style={{
-                    padding: "1.25rem 1.5rem",
+                    padding: "1.15rem 1.35rem",
                     background: theme.palette.cardBg,
                     borderColor: isValidated
                       ? "rgba(16, 185, 129, 0.45)"
-                      : isApproved
-                      ? theme.palette.primary
                       : "rgba(255, 255, 255, 0.12)",
-                    boxShadow: isValidated
-                      ? "0 4px 20px -2px rgba(16, 185, 129, 0.1)"
-                      : "none",
+                    boxShadow: isValidated ? "0 4px 18px -2px rgba(16, 185, 129, 0.1)" : "none",
                     transition: "var(--transition-normal)",
                   }}
                 >
-                  {/* Slot Header */}
+                  {/* Clean Card Header */}
                   <div
                     style={{
                       display: "flex",
                       alignItems: "center",
                       justifyContent: "space-between",
-                      marginBottom: "0.85rem",
+                      marginBottom: "0.75rem",
                       flexWrap: "wrap",
                       gap: "0.5rem",
                     }}
                   >
-                    <div style={{ display: "flex", alignItems: "center", gap: "0.75rem", flex: 1, minWidth: "280px" }}>
+                    <div style={{ display: "flex", alignItems: "center", gap: "0.7rem", flex: 1, minWidth: "240px" }}>
                       <span
                         style={{
                           width: "26px",
                           height: "26px",
                           borderRadius: "50%",
-                          background: isValidated
-                            ? "var(--accent-emerald)"
-                            : theme.palette.primary,
+                          background: isValidated ? "var(--accent-emerald)" : theme.palette.primary,
                           color: "#fff",
                           display: "flex",
                           alignItems: "center",
                           justifyContent: "center",
                           fontSize: "0.75rem",
                           fontWeight: 700,
+                          flexShrink: 0,
                         }}
                       >
                         {index + 1}
@@ -1842,7 +2542,7 @@ export function DashboardConfigView({
                           type="text"
                           value={slot.kpi_name}
                           onChange={(e) => handleTitleChangeWithLiveAiAssist(slot.id, e.target.value)}
-                          placeholder="Enter KPI Name (e.g. Total Employees, Active Employees, Attrition Rate, Total Sales)..."
+                          placeholder="Type KPI name (e.g. Total Employees, Female Employees, Attrition Rate)..."
                           style={{
                             width: "100%",
                             background: "var(--bg-input)",
@@ -1862,61 +2562,42 @@ export function DashboardConfigView({
                               right: "10px",
                               top: "50%",
                               transform: "translateY(-50%)",
-                              fontSize: "0.75rem",
+                              fontSize: "0.74rem",
                               color: theme.palette.primary,
                             }}
                           >
-                            🤖 Inspecting data...
+                            Reading data...
                           </span>
                         )}
                       </div>
-
-                      <button
-                        type="button"
-                        className="btn btn-secondary"
-                        onClick={() => triggerAiInterpretation(slot.id, slot.kpi_name || "Employees")}
-                        disabled={isInterpreting}
-                        style={{ fontSize: "0.75rem", padding: "0.4rem 0.65rem", whiteSpace: "nowrap" }}
-                        title="Force AI re-inspection of working dataset"
-                      >
-                        ✨ AI Re-Inspect Data
-                      </button>
-
-                      <button
-                        type="button"
-                        className="btn btn-secondary"
-                        onClick={() => handleSuggestKpiTitles(slot.id, slot.kpi_name || "Employees")}
-                        style={{ fontSize: "0.75rem", padding: "0.4rem 0.65rem", whiteSpace: "nowrap" }}
-                        title="AI alternative title suggestions"
-                      >
-                        🏷️ Suggest Names
-                      </button>
                     </div>
 
-                    <div style={{ display: "flex", alignItems: "center", gap: "0.5rem" }}>
+                    <div style={{ display: "flex", alignItems: "center", gap: "0.45rem" }}>
+                      {hasNameOrStarted && (
+                        <button
+                          type="button"
+                          className="btn btn-secondary"
+                          onClick={() =>
+                            setShowAllFieldsIds((prev) => ({ ...prev, [slot.id]: !prev[slot.id] }))
+                          }
+                          style={{ fontSize: "0.74rem", padding: "0.24rem 0.55rem" }}
+                          title="Switch between 1-step-at-a-time guide and all controls"
+                        >
+                          {isAllMode ? "Step-by-Step" : "All Fields"}
+                        </button>
+                      )}
+
                       <span
                         className="badge"
                         style={{
-                          fontSize: "0.75rem",
-                          padding: "0.25rem 0.65rem",
-                          background: isValidated
-                            ? "rgba(16, 185, 129, 0.18)"
-                            : isApproved
-                            ? "rgba(99, 102, 241, 0.18)"
-                            : "rgba(245, 158, 11, 0.15)",
-                          color: isValidated
-                            ? "var(--accent-emerald)"
-                            : isApproved
-                            ? theme.palette.primary
-                            : "var(--accent-amber)",
+                          fontSize: "0.74rem",
+                          padding: "0.22rem 0.6rem",
+                          background: isValidated ? "rgba(16, 185, 129, 0.18)" : "rgba(99, 102, 241, 0.16)",
+                          color: isValidated ? "var(--accent-emerald)" : theme.palette.primary,
                           fontWeight: 600,
                         }}
                       >
-                        {isValidated
-                          ? "✓ Validated & Grounded"
-                          : isApproved
-                          ? "✓ Approved for Execution"
-                          : "AI Recommendation (Draft)"}
+                        {isValidated ? "✓ Saved" : hasNameOrStarted ? `Step ${activeGuideStep} of 4` : "New KPI"}
                       </span>
 
                       <button
@@ -1944,959 +2625,608 @@ export function DashboardConfigView({
                           onClick={() => handleRemoveKpiSlot(slot.id)}
                           title="Remove this KPI"
                           style={{
-                            padding: "0.25rem 0.6rem",
+                            padding: "0.22rem 0.52rem",
                             fontSize: "0.75rem",
                             color: "var(--accent-rose)",
                             borderColor: "rgba(244, 63, 94, 0.3)",
                             background: "rgba(244, 63, 94, 0.08)",
                           }}
                         >
-                          🗑️ Delete
+                          🗑️
                         </button>
                       )}
                     </div>
                   </div>
 
-                  {/* AI Alternative Title Suggestions Chips */}
-                  {slot.display_name_suggestions && slot.display_name_suggestions.length > 0 && (
+                  {/* Empty State Prompt (zero clutter until user types a name or starts) */}
+                  {!hasNameOrStarted && !isAllMode && (
                     <div
                       style={{
                         display: "flex",
                         alignItems: "center",
-                        gap: "0.4rem",
-                        marginBottom: "0.75rem",
+                        justifyContent: "space-between",
                         flexWrap: "wrap",
-                      }}
-                    >
-                      <span style={{ fontSize: "0.75rem", color: theme.palette.textSecondary }}>
-                        Alternative Titles:
-                      </span>
-                      {slot.display_name_suggestions.map((nameSug) => {
-                        const isCurrent = slot.kpi_name === nameSug;
-                        return (
-                          <button
-                            key={nameSug}
-                            type="button"
-                            onClick={() => {
-                              handleKpiFieldChange(slot.id, { kpi_name: nameSug });
-                              triggerAiInterpretation(slot.id, nameSug);
-                            }}
-                            style={{
-                              padding: "0.15rem 0.55rem",
-                              borderRadius: "var(--radius-full)",
-                              fontSize: "0.75rem",
-                              border: isCurrent
-                                ? `1px solid ${theme.palette.primary}`
-                                : `1px solid ${theme.palette.border}`,
-                              background: isCurrent
-                                ? "rgba(99, 102, 241, 0.2)"
-                                : "rgba(255,255,255,0.05)",
-                              color: isCurrent
-                                ? theme.palette.primary
-                                : theme.palette.textSecondary,
-                              cursor: "pointer",
-                              fontWeight: isCurrent ? 600 : 400,
-                            }}
-                          >
-                            {isCurrent ? "✓ " : "+ "}
-                            {nameSug}
-                          </button>
-                        );
-                      })}
-                    </div>
-                  )}
-
-                  {/* ------------------------------------------------------------- */}
-                  {/* AI DATASET DISCOVERY & ADVISORY PANEL                         */}
-                  {/* ------------------------------------------------------------- */}
-                  {(slot.ai_discovery_summary || (slot.clarification_questions && slot.clarification_questions.length > 0) || (slot.candidate_approaches && slot.candidate_approaches.length > 0)) && (
-                    <div
-                      style={{
-                        background: "rgba(99, 102, 241, 0.06)",
-                        border: "1px solid rgba(99, 102, 241, 0.25)",
-                        borderRadius: "var(--radius-sm)",
-                        padding: "0.85rem 1rem",
-                        marginBottom: "1rem",
-                      }}
-                    >
-                      <div style={{ display: "flex", alignItems: "center", gap: "0.5rem", marginBottom: "0.4rem" }}>
-                        <span style={{ fontSize: "0.85rem" }}>🤖</span>
-                        <span style={{ fontSize: "0.8rem", fontWeight: 700, color: theme.palette.primary, letterSpacing: "0.03em" }}>
-                          AI DATASET DISCOVERY & RECOMMENDATION SUMMARY
-                        </span>
-                        <span style={{ fontSize: "0.7rem", color: theme.palette.textSecondary }}>
-                          (Advisory only — you retain final decision authority)
-                        </span>
-                      </div>
-
-                      {slot.ai_discovery_summary && (
-                        <p style={{ fontSize: "0.8rem", color: theme.palette.textPrimary, margin: "0 0 0.5rem 0", lineHeight: 1.45 }}>
-                          {slot.ai_discovery_summary}
-                        </p>
-                      )}
-
-                      {slot.grain_context && (
-                        <div style={{ fontSize: "0.75rem", color: theme.palette.textSecondary, marginBottom: "0.5rem" }}>
-                          📊 <strong>Dataset Grain:</strong> {slot.grain_context}
-                        </div>
-                      )}
-
-                      {/* Clarification Notice Callout */}
-                      {slot.clarification_questions && slot.clarification_questions.length > 0 && (
-                        <div
-                          style={{
-                            background: "rgba(245, 158, 11, 0.12)",
-                            border: "1px solid rgba(245, 158, 11, 0.35)",
-                            borderRadius: "var(--radius-sm)",
-                            padding: "0.6rem 0.75rem",
-                            marginBottom: "0.65rem",
-                          }}
-                        >
-                          <span style={{ display: "block", fontSize: "0.75rem", fontWeight: 700, color: "var(--accent-amber)", marginBottom: "0.25rem" }}>
-                            ⚠️ Business Definition Confirmation Required:
-                          </span>
-                          {slot.clarification_questions.map((q, qIdx) => (
-                            <div key={qIdx} style={{ fontSize: "0.78rem", color: theme.palette.textPrimary }}>
-                              • {q}
-                            </div>
-                          ))}
-                        </div>
-                      )}
-
-                      {/* Suggested Approaches Quick-Select Buttons */}
-                      {slot.candidate_approaches && slot.candidate_approaches.length > 0 && (
-                        <div>
-                          <span style={{ display: "block", fontSize: "0.75rem", fontWeight: 600, color: theme.palette.textSecondary, marginBottom: "0.35rem" }}>
-                            Supported Calculation Approaches (Click to populate builder, fully editable):
-                          </span>
-                          <div style={{ display: "flex", gap: "0.5rem", flexWrap: "wrap" }}>
-                            {slot.candidate_approaches.map((appr) => (
-                              <button
-                                key={appr.id}
-                                type="button"
-                                onClick={() => handleApplyApproach(slot.id, appr)}
-                                style={{
-                                  padding: "0.35rem 0.75rem",
-                                  borderRadius: "var(--radius-sm)",
-                                  fontSize: "0.75rem",
-                                  background: "rgba(255, 255, 255, 0.05)",
-                                  border: `1px solid ${theme.palette.border}`,
-                                  color: theme.palette.textPrimary,
-                                  cursor: "pointer",
-                                  textAlign: "left",
-                                }}
-                              >
-                                <span style={{ fontWeight: 600, display: "block", color: theme.palette.primary }}>
-                                  💡 {appr.title}
-                                </span>
-                                <span style={{ fontSize: "0.7rem", color: theme.palette.textSecondary }}>
-                                  {appr.description}
-                                </span>
-                              </button>
-                            ))}
-                          </div>
-                        </div>
-                      )}
-                    </div>
-                  )}
-
-                  {/* ------------------------------------------------------------- */}
-                  {/* VISUAL FORMULA BUILDER CANVAS                                 */}
-                  {/* ------------------------------------------------------------- */}
-                  <div
-                    style={{
-                      background: "rgba(0,0,0,0.25)",
-                      border: `1px solid ${theme.palette.border}`,
-                      borderRadius: "var(--radius-sm)",
-                      padding: "1rem",
-                      marginBottom: "0.85rem",
-                    }}
-                  >
-                    <div style={{ display: "flex", alignItems: "center", justifyContent: "space-between", marginBottom: "0.85rem", flexWrap: "wrap", gap: "0.5rem" }}>
-                      <span style={{ fontSize: "0.8rem", fontWeight: 700, letterSpacing: "0.04em", color: theme.palette.primary }}>
-                        FORMULA SPECIFICATION (USER-CONFIGURED)
-                      </span>
-
-                      {/* Structure Toggle */}
-                      <div style={{ display: "flex", gap: "0.4rem", background: "rgba(0,0,0,0.3)", padding: "0.2rem", borderRadius: "var(--radius-sm)" }}>
-                        <button
-                          type="button"
-                          onClick={() => handleKpiFieldChange(slot.id, { formula_structure: "simple_aggregation" })}
-                          style={{
-                            padding: "0.25rem 0.65rem",
-                            fontSize: "0.75rem",
-                            borderRadius: "var(--radius-sm)",
-                            border: "none",
-                            background: !isRatioStructure ? theme.palette.primary : "transparent",
-                            color: !isRatioStructure ? "#fff" : theme.palette.textSecondary,
-                            cursor: "pointer",
-                            fontWeight: !isRatioStructure ? 600 : 400,
-                          }}
-                        >
-                          📊 Simple Aggregation (Count, Sum, Avg)
-                        </button>
-                        <button
-                          type="button"
-                          onClick={() => handleKpiFieldChange(slot.id, { formula_structure: "ratio_percentage", units: "percentage", precision: 1 })}
-                          style={{
-                            padding: "0.25rem 0.65rem",
-                            fontSize: "0.75rem",
-                            borderRadius: "var(--radius-sm)",
-                            border: "none",
-                            background: isRatioStructure ? theme.palette.primary : "transparent",
-                            color: isRatioStructure ? "#fff" : theme.palette.textSecondary,
-                            cursor: "pointer",
-                            fontWeight: isRatioStructure ? 600 : 400,
-                          }}
-                        >
-                          📐 Ratio / Rate (Numerator ÷ Denominator)
-                        </button>
-                      </div>
-                    </div>
-
-                    {/* OPERAND 1 / NUMERATOR CANVAS */}
-                    <div
-                      style={{
-                        padding: "0.85rem",
+                        gap: "0.6rem",
+                        padding: "0.75rem 0.9rem",
                         background: "rgba(255,255,255,0.02)",
-                        border: `1px solid rgba(255,255,255,0.08)`,
                         borderRadius: "var(--radius-sm)",
-                        marginBottom: isRatioStructure ? "0.75rem" : "0.85rem",
+                        border: `1px dashed ${theme.palette.border}`,
+                        fontSize: "0.82rem",
+                        color: theme.palette.textSecondary,
                       }}
                     >
-                      {isRatioStructure && (
-                        <div style={{ fontSize: "0.75rem", fontWeight: 700, color: theme.palette.primary, marginBottom: "0.5rem" }}>
-                          Numerator (Top / Event Population):
-                        </div>
-                      )}
-
-                      <div
-                        style={{
-                          display: "grid",
-                          gridTemplateColumns: "repeat(auto-fit, minmax(220px, 1fr))",
-                          gap: "0.75rem",
-                        }}
-                      >
-                        {/* Target Column */}
-                        <div>
-                          <label style={{ display: "block", fontSize: "0.75rem", color: theme.palette.textSecondary, marginBottom: "0.25rem", fontWeight: 600 }}>
-                            {isRatioStructure ? "Numerator Source Column:" : "Target Column:"}
-                          </label>
-                          <select
-                            value={op1.column || availableColumns[0] || ""}
-                            onChange={(e) => {
-                              const col = e.target.value;
-                              handleKpiFieldChange(slot.id, {
-                                operand_1: { ...op1, column: col },
-                                field_mappings: { ...slot.field_mappings, entity_column: col, measure_column: col },
-                              });
-                            }}
-                            style={{
-                              width: "100%",
-                              padding: "0.45rem 0.65rem",
-                              background: "var(--bg-input)",
-                              border: `1px solid ${theme.palette.border}`,
-                              borderRadius: "var(--radius-sm)",
-                              color: "var(--text-primary)",
-                              fontSize: "0.85rem",
-                            }}
-                          >
-                            {availableColumns.map((c) => (
-                              <option key={c} value={c}>
-                                {c} {numericColumns.includes(c) ? "(Numeric)" : ""}
-                              </option>
-                            ))}
-                          </select>
-                        </div>
-
-                        {/* Operation */}
-                        <div>
-                          <label style={{ display: "block", fontSize: "0.75rem", color: theme.palette.textSecondary, marginBottom: "0.25rem", fontWeight: 600 }}>
-                            Operation:
-                          </label>
-                          <select
-                            value={op1.operation || slot.chosen_formula || "distinct_count"}
-                            onChange={(e) => {
-                              const op = e.target.value;
-                              let newUnits = slot.units;
-                              if (["sum", "average"].includes(op) && (op1.column.toLowerCase().includes("salary") || op1.column.toLowerCase().includes("revenue") || op1.column.toLowerCase().includes("price") || op1.column.toLowerCase().includes("sales"))) {
-                                newUnits = "currency";
-                              }
-                              handleKpiFieldChange(slot.id, {
-                                chosen_formula: op,
-                                operand_1: { ...op1, operation: op },
-                                units: newUnits,
-                              });
-                            }}
-                            style={{
-                              width: "100%",
-                              padding: "0.45rem 0.65rem",
-                              background: "var(--bg-input)",
-                              border: `1px solid ${theme.palette.border}`,
-                              borderRadius: "var(--radius-sm)",
-                              color: "var(--text-primary)",
-                              fontSize: "0.85rem",
-                            }}
-                          >
-                            <option value="distinct_count">DISTINCT COUNT — Unique Entities</option>
-                            <option value="count">COUNT — Total Rows / Record Count</option>
-                            <option value="sum" disabled={!numericColumns.includes(op1.column)}>
-                              SUM — Total Sum {numericColumns.includes(op1.column) ? "" : "(Requires Numeric Column)"}
-                            </option>
-                            <option value="average" disabled={!numericColumns.includes(op1.column)}>
-                              AVERAGE — Arithmetic Mean {numericColumns.includes(op1.column) ? "" : "(Requires Numeric Column)"}
-                            </option>
-                            <option value="min" disabled={!numericColumns.includes(op1.column)}>
-                              MIN — Minimum Value {numericColumns.includes(op1.column) ? "" : "(Requires Numeric Column)"}
-                            </option>
-                            <option value="max" disabled={!numericColumns.includes(op1.column)}>
-                              MAX — Maximum Value {numericColumns.includes(op1.column) ? "" : "(Requires Numeric Column)"}
-                            </option>
-                          </select>
-                        </div>
-                      </div>
-
-                      {/* Filter Conditions Builder (Operand 1 / Numerator) */}
-                      <div style={{ marginTop: "0.75rem" }}>
-                        <div style={{ display: "flex", alignItems: "center", justifyContent: "space-between", marginBottom: "0.4rem" }}>
-                          <span style={{ fontSize: "0.75rem", fontWeight: 600, color: theme.palette.accent }}>
-                            🎯 Filter Conditions ({op1.filters?.length || 0}):
-                          </span>
-                          <button
-                            type="button"
-                            className="btn btn-secondary"
-                            onClick={() => handleAddFilterCondition(slot.id, "operand_1")}
-                            style={{ fontSize: "0.75rem", padding: "0.2rem 0.55rem" }}
-                          >
-                            + Add Filter Condition
-                          </button>
-                        </div>
-
-                        {(!op1.filters || op1.filters.length === 0) ? (
-                          <div style={{ fontSize: "0.75rem", color: theme.palette.textSecondary, fontStyle: "italic" }}>
-                            No filters applied — includes all dataset records.
-                          </div>
-                        ) : (
-                          <div style={{ display: "flex", flexDirection: "column", gap: "0.5rem" }}>
-                            {op1.filters.map((flt: any, fltIdx: number) => {
-                              const colVals = columnValuesCache[flt.column] || [];
-                              return (
-                                <div
-                                  key={fltIdx}
-                                  style={{
-                                    display: "flex",
-                                    alignItems: "center",
-                                    gap: "0.5rem",
-                                    background: "rgba(0,0,0,0.2)",
-                                    padding: "0.4rem 0.6rem",
-                                    borderRadius: "var(--radius-sm)",
-                                    flexWrap: "wrap",
-                                  }}
-                                >
-                                  {fltIdx > 0 && (
-                                    <select
-                                      value={flt.logic || "AND"}
-                                      onChange={(e) => handleUpdateFilterCondition(slot.id, "operand_1", fltIdx, "logic", e.target.value)}
-                                      style={{
-                                        padding: "0.35rem 0.45rem",
-                                        background: "var(--bg-input)",
-                                        border: `1px solid ${theme.palette.border}`,
-                                        borderRadius: "var(--radius-sm)",
-                                        color: theme.palette.primary,
-                                        fontWeight: 700,
-                                        fontSize: "0.75rem",
-                                      }}
-                                    >
-                                      <option value="AND">AND</option>
-                                      <option value="OR">OR</option>
-                                    </select>
-                                  )}
-
-                                  {/* Filter Column */}
-                                  <select
-                                    value={flt.column || availableColumns[0] || ""}
-                                    onChange={(e) => handleUpdateFilterCondition(slot.id, "operand_1", fltIdx, "column", e.target.value)}
-                                    style={{
-                                      padding: "0.35rem 0.5rem",
-                                      background: "var(--bg-input)",
-                                      border: `1px solid ${theme.palette.border}`,
-                                      borderRadius: "var(--radius-sm)",
-                                      color: "var(--text-primary)",
-                                      fontSize: "0.8rem",
-                                      minWidth: "140px",
-                                    }}
-                                  >
-                                    {availableColumns.map((c) => (
-                                      <option key={c} value={c}>{c}</option>
-                                    ))}
-                                  </select>
-
-                                  {/* Operator */}
-                                  <select
-                                    value={flt.operator || "equals"}
-                                    onChange={(e) => handleUpdateFilterCondition(slot.id, "operand_1", fltIdx, "operator", e.target.value)}
-                                    style={{
-                                      padding: "0.35rem 0.5rem",
-                                      background: "var(--bg-input)",
-                                      border: `1px solid ${theme.palette.border}`,
-                                      borderRadius: "var(--radius-sm)",
-                                      color: "var(--text-primary)",
-                                      fontSize: "0.8rem",
-                                    }}
-                                  >
-                                    <option value="equals">equals (=)</option>
-                                    <option value="not_equals">not equals (≠)</option>
-                                    <option value="in">in list</option>
-                                    <option value="greater_than">greater than (&gt;)</option>
-                                    <option value="less_than">less than (&lt;)</option>
-                                    <option value="greater_than_or_equal">greater or equal (≥)</option>
-                                    <option value="less_than_or_equal">less or equal (≤)</option>
-                                    <option value="is_null">is blank / null</option>
-                                    <option value="is_not_null">is not blank</option>
-                                  </select>
-
-                                  {/* Matching Value Selector from Live Dataset */}
-                                  {!["is_null", "is_not_null"].includes(flt.operator) && (
-                                    <select
-                                      value={flt.value ?? ""}
-                                      onChange={(e) => handleUpdateFilterCondition(slot.id, "operand_1", fltIdx, "value", e.target.value)}
-                                      style={{
-                                        flex: 1,
-                                        minWidth: "140px",
-                                        padding: "0.35rem 0.5rem",
-                                        background: "var(--bg-input)",
-                                        border: `1px solid ${theme.palette.border}`,
-                                        borderRadius: "var(--radius-sm)",
-                                        color: "var(--text-primary)",
-                                        fontSize: "0.8rem",
-                                      }}
-                                    >
-                                      <option value="">(Select value from dataset...)</option>
-                                      {colVals.map((v) => (
-                                        <option key={v} value={v}>
-                                          {v}
-                                        </option>
-                                      ))}
-                                    </select>
-                                  )}
-
-                                  <button
-                                    type="button"
-                                    onClick={() => handleRemoveFilterCondition(slot.id, "operand_1", fltIdx)}
-                                    style={{
-                                      background: "transparent",
-                                      border: "none",
-                                      color: "var(--accent-rose)",
-                                      cursor: "pointer",
-                                      fontSize: "0.85rem",
-                                      padding: "0.2rem 0.4rem",
-                                    }}
-                                    title="Remove this filter condition"
-                                  >
-                                    ✕
-                                  </button>
-                                </div>
-                              );
-                            })}
-                          </div>
-                        )}
-                      </div>
-                    </div>
-
-                    {/* DIVISION CONNECTOR & OPERAND 2 / DENOMINATOR CANVAS (Only when Ratio structure) */}
-                    {isRatioStructure && (
-                      <div style={{ marginBottom: "0.85rem" }}>
-                        <div style={{ display: "flex", alignItems: "center", justifyContent: "center", margin: "0.5rem 0" }}>
-                          <span
-                            style={{
-                              padding: "0.25rem 0.85rem",
-                              background: "rgba(99, 102, 241, 0.2)",
-                              border: `1px solid ${theme.palette.primary}`,
-                              borderRadius: "var(--radius-full)",
-                              fontSize: "0.85rem",
-                              fontWeight: 700,
-                              color: theme.palette.primary,
-                            }}
-                          >
-                            ÷ (Divided by Denominator)
-                          </span>
-                        </div>
-
-                        <div
-                          style={{
-                            padding: "0.85rem",
-                            background: "rgba(255,255,255,0.02)",
-                            border: `1px solid rgba(255,255,255,0.08)`,
-                            borderRadius: "var(--radius-sm)",
-                          }}
-                        >
-                          <div style={{ fontSize: "0.75rem", fontWeight: 700, color: theme.palette.primary, marginBottom: "0.5rem" }}>
-                            Denominator (Bottom / Population Base):
-                          </div>
-
-                          <div
-                            style={{
-                              display: "grid",
-                              gridTemplateColumns: "repeat(auto-fit, minmax(220px, 1fr))",
-                              gap: "0.75rem",
-                            }}
-                          >
-                            {/* Denominator Column */}
-                            <div>
-                              <label style={{ display: "block", fontSize: "0.75rem", color: theme.palette.textSecondary, marginBottom: "0.25rem", fontWeight: 600 }}>
-                                Denominator Source Column:
-                              </label>
-                              <select
-                                value={op2.column || availableColumns[0] || ""}
-                                onChange={(e) => {
-                                  const col = e.target.value;
-                                  handleKpiFieldChange(slot.id, {
-                                    operand_2: { ...op2, column: col },
-                                  });
-                                }}
-                                style={{
-                                  width: "100%",
-                                  padding: "0.45rem 0.65rem",
-                                  background: "var(--bg-input)",
-                                  border: `1px solid ${theme.palette.border}`,
-                                  borderRadius: "var(--radius-sm)",
-                                  color: "var(--text-primary)",
-                                  fontSize: "0.85rem",
-                                }}
-                              >
-                                {availableColumns.map((c) => (
-                                  <option key={c} value={c}>{c}</option>
-                                ))}
-                              </select>
-                            </div>
-
-                            {/* Denominator Operation */}
-                            <div>
-                              <label style={{ display: "block", fontSize: "0.75rem", color: theme.palette.textSecondary, marginBottom: "0.25rem", fontWeight: 600 }}>
-                                Denominator Operation:
-                              </label>
-                              <select
-                                value={op2.operation || "distinct_count"}
-                                onChange={(e) => {
-                                  const op = e.target.value;
-                                  handleKpiFieldChange(slot.id, {
-                                    operand_2: { ...op2, operation: op },
-                                  });
-                                }}
-                                style={{
-                                  width: "100%",
-                                  padding: "0.45rem 0.65rem",
-                                  background: "var(--bg-input)",
-                                  border: `1px solid ${theme.palette.border}`,
-                                  borderRadius: "var(--radius-sm)",
-                                  color: "var(--text-primary)",
-                                  fontSize: "0.85rem",
-                                }}
-                              >
-                                <option value="distinct_count">DISTINCT COUNT — Unique Entities</option>
-                                <option value="count">COUNT — Total Rows</option>
-                              </select>
-                            </div>
-                          </div>
-
-                          {/* Denominator Filter Conditions */}
-                          <div style={{ marginTop: "0.75rem" }}>
-                            <div style={{ display: "flex", alignItems: "center", justifyContent: "space-between", marginBottom: "0.4rem" }}>
-                              <span style={{ fontSize: "0.75rem", fontWeight: 600, color: theme.palette.accent }}>
-                                🎯 Denominator Population Filters ({op2.filters?.length || 0}):
-                              </span>
-                              <button
-                                type="button"
-                                className="btn btn-secondary"
-                                onClick={() => handleAddFilterCondition(slot.id, "operand_2")}
-                                style={{ fontSize: "0.75rem", padding: "0.2rem 0.55rem" }}
-                              >
-                                + Add Denominator Filter
-                              </button>
-                            </div>
-
-                            {(!op2.filters || op2.filters.length === 0) ? (
-                              <div style={{ fontSize: "0.75rem", color: theme.palette.textSecondary, fontStyle: "italic" }}>
-                                All population records included (standard headcount denominator).
-                              </div>
-                            ) : (
-                              <div style={{ display: "flex", flexDirection: "column", gap: "0.5rem" }}>
-                                {op2.filters.map((flt: any, fltIdx: number) => {
-                                  const colVals = columnValuesCache[flt.column] || [];
-                                  return (
-                                    <div
-                                      key={fltIdx}
-                                      style={{
-                                        display: "flex",
-                                        alignItems: "center",
-                                        gap: "0.5rem",
-                                        background: "rgba(0,0,0,0.2)",
-                                        padding: "0.4rem 0.6rem",
-                                        borderRadius: "var(--radius-sm)",
-                                        flexWrap: "wrap",
-                                      }}
-                                    >
-                                      <select
-                                        value={flt.column || availableColumns[0] || ""}
-                                        onChange={(e) => handleUpdateFilterCondition(slot.id, "operand_2", fltIdx, "column", e.target.value)}
-                                        style={{
-                                          padding: "0.35rem 0.5rem",
-                                          background: "var(--bg-input)",
-                                          border: `1px solid ${theme.palette.border}`,
-                                          borderRadius: "var(--radius-sm)",
-                                          color: "var(--text-primary)",
-                                          fontSize: "0.8rem",
-                                        }}
-                                      >
-                                        {availableColumns.map((c) => (
-                                          <option key={c} value={c}>{c}</option>
-                                        ))}
-                                      </select>
-
-                                      <select
-                                        value={flt.operator || "equals"}
-                                        onChange={(e) => handleUpdateFilterCondition(slot.id, "operand_2", fltIdx, "operator", e.target.value)}
-                                        style={{
-                                          padding: "0.35rem 0.5rem",
-                                          background: "var(--bg-input)",
-                                          border: `1px solid ${theme.palette.border}`,
-                                          borderRadius: "var(--radius-sm)",
-                                          color: "var(--text-primary)",
-                                          fontSize: "0.8rem",
-                                        }}
-                                      >
-                                        <option value="equals">equals (=)</option>
-                                        <option value="not_equals">not equals (≠)</option>
-                                      </select>
-
-                                      <select
-                                        value={flt.value ?? ""}
-                                        onChange={(e) => handleUpdateFilterCondition(slot.id, "operand_2", fltIdx, "value", e.target.value)}
-                                        style={{
-                                          flex: 1,
-                                          padding: "0.35rem 0.5rem",
-                                          background: "var(--bg-input)",
-                                          border: `1px solid ${theme.palette.border}`,
-                                          borderRadius: "var(--radius-sm)",
-                                          color: "var(--text-primary)",
-                                          fontSize: "0.8rem",
-                                        }}
-                                      >
-                                        <option value="">(Select value...)</option>
-                                        {colVals.map((v) => (
-                                          <option key={v} value={v}>{v}</option>
-                                        ))}
-                                      </select>
-
-                                      <button
-                                        type="button"
-                                        onClick={() => handleRemoveFilterCondition(slot.id, "operand_2", fltIdx)}
-                                        style={{
-                                          background: "transparent",
-                                          border: "none",
-                                          color: "var(--accent-rose)",
-                                          cursor: "pointer",
-                                          fontSize: "0.85rem",
-                                        }}
-                                      >
-                                        ✕
-                                      </button>
-                                    </div>
-                                  );
-                                })}
-                              </div>
-                            )}
-                          </div>
-
-                          {/* Multiplier */}
-                          <div style={{ marginTop: "0.75rem", display: "flex", alignItems: "center", gap: "0.5rem" }}>
-                            <span style={{ fontSize: "0.75rem", color: theme.palette.textSecondary, fontWeight: 600 }}>
-                              Formula Multiplier:
-                            </span>
-                            <input
-                              type="number"
-                              value={slot.multiplier ?? 100}
-                              onChange={(e) => handleKpiFieldChange(slot.id, { multiplier: Number(e.target.value) })}
-                              style={{
-                                width: "80px",
-                                padding: "0.35rem 0.5rem",
-                                background: "var(--bg-input)",
-                                border: `1px solid ${theme.palette.border}`,
-                                borderRadius: "var(--radius-sm)",
-                                color: "var(--text-primary)",
-                                fontSize: "0.85rem",
-                              }}
-                            />
-                            <span style={{ fontSize: "0.8rem", color: theme.palette.textSecondary }}>
-                              % (100 for standard percentage rate)
-                            </span>
-                          </div>
-                        </div>
-                      </div>
-                    )}
-
-                    {/* FORMATTING: UNITS & PRECISION */}
-                    <div
-                      style={{
-                        display: "grid",
-                        gridTemplateColumns: "repeat(auto-fit, minmax(200px, 1fr))",
-                        gap: "0.75rem",
-                        marginTop: "0.85rem",
-                        paddingTop: "0.75rem",
-                        borderTop: "1px solid rgba(255,255,255,0.08)",
-                      }}
-                    >
-                      <div>
-                        <label style={{ display: "block", fontSize: "0.75rem", color: theme.palette.textSecondary, marginBottom: "0.25rem", fontWeight: 600 }}>
-                          Output Unit Display:
-                        </label>
-                        <select
-                          value={slot.units}
-                          onChange={(e) => handleKpiFieldChange(slot.id, { units: e.target.value })}
-                          style={{
-                            width: "100%",
-                            padding: "0.45rem 0.5rem",
-                            background: "var(--bg-input)",
-                            border: `1px solid ${theme.palette.border}`,
-                            borderRadius: "var(--radius-sm)",
-                            color: "var(--text-primary)",
-                            fontSize: "0.85rem",
-                          }}
-                        >
-                          <option value="Employees">Employees (Count)</option>
-                          <option value="count">Count (Units)</option>
-                          <option value="currency">Currency ($)</option>
-                          <option value="percentage">Percentage (%)</option>
-                          <option value="number">Plain Number</option>
-                        </select>
-                      </div>
-
-                      <div>
-                        <label style={{ display: "block", fontSize: "0.75rem", color: theme.palette.textSecondary, marginBottom: "0.25rem", fontWeight: 600 }}>
-                          Decimal Precision:
-                        </label>
-                        <select
-                          value={slot.precision}
-                          onChange={(e) => handleKpiFieldChange(slot.id, { precision: Number(e.target.value) })}
-                          style={{
-                            width: "100%",
-                            padding: "0.45rem 0.5rem",
-                            background: "var(--bg-input)",
-                            border: `1px solid ${theme.palette.border}`,
-                            borderRadius: "var(--radius-sm)",
-                            color: "var(--text-primary)",
-                            fontSize: "0.85rem",
-                          }}
-                        >
-                          <option value={0}>0 Decimals (e.g. 16)</option>
-                          <option value={1}>1 Decimal (e.g. 25.0%)</option>
-                          <option value={2}>2 Decimals (e.g. $8,500.00)</option>
-                          <option value={3}>3 Decimals</option>
-                        </select>
-                      </div>
-                    </div>
-
-                    {/* LIVE PLAIN-LANGUAGE FORMULA SUMMARY BANNER */}
-                    <div
-                      style={{
-                        marginTop: "0.85rem",
-                        padding: "0.6rem 0.85rem",
-                        background: "rgba(255,255,255,0.03)",
-                        border: "1px dashed rgba(255,255,255,0.15)",
-                        borderRadius: "var(--radius-sm)",
-                        fontSize: "0.8rem",
-                      }}
-                    >
-                      <span style={{ color: theme.palette.textSecondary, fontWeight: 600 }}>
-                        Formula in Plain Language:{" "}
+                      <span>
+                        Type a metric name above (like <strong>Female Employees</strong>) and our guide will show you each step.
                       </span>
-                      <strong style={{ color: theme.palette.primary, fontFamily: "var(--font-mono)" }}>
-                        {isRatioStructure
-                          ? `(${op1.operation || "distinct_count"} of '${op1.column}'${op1.filters?.length ? ` where ${op1.filters.map((f) => `${f.column} = '${f.value}'`).join(" and ")}` : ""} ÷ ${op2.operation || "distinct_count"} of '${op2.column}'${op2.filters?.length ? ` where ${op2.filters.map((f) => `${f.column} = '${f.value}'`).join(" and ")}` : ""}) × ${slot.multiplier ?? 100}%`
-                          : `${op1.operation || slot.chosen_formula || "distinct_count"} of '${op1.column}'${op1.filters?.length ? ` where ${op1.filters.map((f) => `${f.column} = '${f.value}'`).join(" and ")}` : ""}`}
-                      </strong>
-                    </div>
-
-                    {/* ACTION BAR: PREVIEW & FINAL APPROVAL */}
-                    <div
-                      style={{
-                        display: "flex",
-                        alignItems: "center",
-                        justifyContent: "space-between",
-                        marginTop: "1rem",
-                        paddingTop: "0.75rem",
-                        borderTop: "1px solid rgba(255,255,255,0.08)",
-                        flexWrap: "wrap",
-                        gap: "0.75rem",
-                      }}
-                    >
-                      <div style={{ fontSize: "0.8rem", color: theme.palette.textSecondary }}>
-                        {slot.status === "validated" ? (
-                          <span style={{ color: "var(--accent-emerald)", fontWeight: 600 }}>
-                            ✓ Deterministically calculated & approved from active dataset.
-                          </span>
-                        ) : slot.preview_result ? (
-                          <span style={{ color: "var(--accent-amber)" }}>
-                            Preview calculated. Click "Approve Final Formula" to authorize.
-                          </span>
-                        ) : (
-                          <span>Configure fields above, preview results, and click Approve to finalize.</span>
-                        )}
-                      </div>
-
-                      <div style={{ display: "flex", gap: "0.6rem" }}>
-                        {/* PREVIEW BUTTON */}
-                        <button
-                          type="button"
-                          className="btn btn-secondary"
-                          onClick={() => handlePreviewKpi(slot)}
-                          disabled={isPreviewing || isCalculating}
-                          style={{
-                            padding: "0.45rem 0.95rem",
-                            fontSize: "0.8rem",
-                            fontWeight: 600,
-                            borderColor: "rgba(56, 189, 248, 0.4)",
-                            color: "var(--accent-cyan)",
-                            background: "rgba(56, 189, 248, 0.08)",
-                          }}
-                        >
-                          {isPreviewing ? "Calculating Preview..." : "👁️ Preview Calculation"}
-                        </button>
-
-                        {/* FINAL APPROVE & VALIDATE BUTTON */}
-                        <button
-                          type="button"
-                          className="btn btn-primary"
-                          onClick={() => handleApproveAndValidateKpi(slot)}
-                          disabled={isCalculating || isPreviewing}
-                          style={{
-                            padding: "0.45rem 1.1rem",
-                            fontSize: "0.8rem",
-                            background: "var(--accent-emerald)",
-                            fontWeight: 700,
-                          }}
-                        >
-                          {isCalculating ? "Validating..." : "✓ Approve Final Formula"}
-                        </button>
-                      </div>
-                    </div>
-                  </div>
-
-                  {/* ------------------------------------------------------------- */}
-                  {/* PREVIEW RESULT CARD (CLEARLY FLAGGED AS PREVIEW)              */}
-                  {/* ------------------------------------------------------------- */}
-                  {slot.preview_result && !slot.validated_result && (
-                    <div
-                      style={{
-                        background: "rgba(56, 189, 248, 0.08)",
-                        border: "1px dashed rgba(56, 189, 248, 0.4)",
-                        borderRadius: "var(--radius-sm)",
-                        padding: "0.85rem 1.15rem",
-                        display: "flex",
-                        alignItems: "center",
-                        justifyContent: "space-between",
-                        flexWrap: "wrap",
-                        gap: "0.75rem",
-                      }}
-                    >
-                      <div>
-                        <span
-                          style={{
-                            fontSize: "0.75rem",
-                            color: "var(--accent-cyan)",
-                            fontWeight: 700,
-                            letterSpacing: "0.04em",
-                            display: "block",
-                          }}
-                        >
-                          👁️ CALCULATION PREVIEW (UNAPPROVED DRAFT)
-                        </span>
-                        <div
-                          style={{
-                            fontSize: "1.85rem",
-                            fontWeight: 800,
-                            fontFamily: "var(--font-mono)",
-                            color: "var(--text-primary)",
-                            lineHeight: 1.2,
-                            marginTop: "0.2rem",
-                          }}
-                        >
-                          {slot.preview_result.formatted_display}
-                        </div>
-                        <span style={{ fontSize: "0.75rem", color: theme.palette.textSecondary }}>
-                          Matched: {slot.preview_result.matched_rows} records • Total rows: {slot.preview_result.total_dataset_rows} • Preview only
-                        </span>
-                      </div>
-
                       <button
                         type="button"
-                        className="btn btn-primary"
-                        onClick={() => handleApproveAndValidateKpi(slot)}
-                        style={{
-                          background: "var(--accent-emerald)",
-                          fontSize: "0.8rem",
-                          fontWeight: 700,
-                          padding: "0.4rem 0.95rem",
-                        }}
+                        className="btn btn-secondary"
+                        onClick={() => setGuideStep(slot.id, 1)}
+                        style={{ fontSize: "0.76rem", padding: "0.28rem 0.7rem" }}
                       >
-                        ✓ Looks Good, Approve Formula
+                        Build Step by Step →
                       </button>
                     </div>
                   )}
 
-                  {/* ------------------------------------------------------------- */}
-                  {/* DETERMINISTIC VALIDATED RESULT CARD                           */}
-                  {/* ------------------------------------------------------------- */}
-                  {slot.validated_result && (
-                    <div
-                      style={{
-                        background: "rgba(16, 185, 129, 0.08)",
-                        border: "1px solid rgba(16, 185, 129, 0.4)",
-                        borderRadius: "var(--radius-sm)",
-                        padding: "0.85rem 1.15rem",
-                        display: "flex",
-                        alignItems: "center",
-                        justifyContent: "space-between",
-                        flexWrap: "wrap",
-                        gap: "0.75rem",
-                      }}
-                    >
-                      <div>
-                        <span
-                          style={{
-                            fontSize: "0.75rem",
-                            color: "var(--accent-emerald)",
-                            fontWeight: 700,
-                            letterSpacing: "0.04em",
-                            display: "block",
-                          }}
-                        >
-                          ✓ DETERMINISTIC VALIDATION COMPLETE — FORMULA APPROVED
-                        </span>
-                        <div
-                          style={{
-                            fontSize: "1.9rem",
-                            fontWeight: 800,
-                            fontFamily: "var(--font-mono)",
-                            color: "var(--text-primary)",
-                            lineHeight: 1.2,
-                            marginTop: "0.2rem",
-                          }}
-                        >
-                          {slot.validated_result.formatted_display}
-                        </div>
-                        <span style={{ fontSize: "0.75rem", color: theme.palette.textSecondary }}>
-                          Formula: {slot.validated_result.plain_language_formula || slot.validated_result.formula} • Verified on working dataset
-                        </span>
+                  {/* GUIDED 1-BY-1 MODE */}
+                  {hasNameOrStarted && !isAllMode && (
+                    <div>
+                      {/* Completed / Jump Step Chips (1-line calm summary of prior decisions) */}
+                      <div style={{ display: "flex", gap: "0.45rem", flexWrap: "wrap", marginBottom: "0.75rem" }}>
+                        {[
+                          { num: 1 as const, label: isRatioStructure ? "Percentage (%)" : "Single Number" },
+                          { num: 2 as const, label: `${op1.column || "?"} • ${formatFriendlyOp(op1.operation)}` },
+                          {
+                            num: 3 as const,
+                            label: op1.filters?.length
+                              ? `Filter: ${op1.filters.map((f) => `${f.column}=${f.value || "?"}`).join(", ")}`
+                              : "All rows",
+                          },
+                          { num: 4 as const, label: displayValue ? `Answer: ${displayValue}` : "Check & Save" },
+                        ].map((s) => {
+                          const isCurrent = activeGuideStep === s.num;
+                          const isDone = activeGuideStep > s.num || isValidated;
+                          return (
+                            <button
+                              key={s.num}
+                              type="button"
+                              onClick={() => {
+                                if (s.num === 4) {
+                                  previewFormulaSpecQuietly(slot.id, buildFormulaSpec(slot));
+                                }
+                                setGuideStep(slot.id, s.num);
+                              }}
+                              style={{
+                                padding: "0.22rem 0.65rem",
+                                borderRadius: "var(--radius-full)",
+                                fontSize: "0.74rem",
+                                border: isCurrent
+                                  ? `1px solid ${theme.palette.primary}`
+                                  : `1px solid ${theme.palette.border}`,
+                                background: isCurrent
+                                  ? "rgba(99, 102, 241, 0.2)"
+                                  : isDone
+                                  ? "rgba(16, 185, 129, 0.1)"
+                                  : "rgba(255,255,255,0.03)",
+                                color: isCurrent
+                                  ? theme.palette.primary
+                                  : isDone
+                                  ? "var(--accent-emerald)"
+                                  : theme.palette.textSecondary,
+                                cursor: "pointer",
+                                fontWeight: isCurrent ? 700 : 500,
+                              }}
+                            >
+                              {isDone && !isCurrent ? "✓ " : `${s.num}. `}
+                              {s.num < activeGuideStep || isCurrent || isValidated ? s.label : s.num === 4 ? "Save" : `Step ${s.num}`}
+                            </button>
+                          );
+                        })}
                       </div>
 
-                      {slot.validated_result.warnings && slot.validated_result.warnings.length > 0 && (
-                        <div style={{ fontSize: "0.75rem", color: "var(--accent-amber)", maxWidth: "340px" }}>
-                          {slot.validated_result.warnings.map((w, wIdx) => (
-                            <div key={wIdx}>ℹ {w}</div>
-                          ))}
+                      {/* ACTIVE STEP CARD (Only 1 step expanded at a time) */}
+                      <div
+                        style={{
+                          padding: "1rem",
+                          background: "rgba(0,0,0,0.22)",
+                          border: `1px solid ${theme.palette.border}`,
+                          borderRadius: "var(--radius-sm)",
+                        }}
+                      >
+                        {/* STEP 1: RESULT TYPE (NUMBER VS PERCENTAGE) */}
+                        {activeGuideStep === 1 && (
+                          <div>
+                            <div style={{ fontSize: "0.92rem", fontWeight: 700, marginBottom: "0.35rem" }}>
+                              Step 1: What kind of answer do you want?
+                            </div>
+                            <div
+                              style={{
+                                fontSize: "0.82rem",
+                                color: theme.palette.textPrimary,
+                                background: "rgba(99, 102, 241, 0.1)",
+                                border: "1px solid rgba(99, 102, 241, 0.28)",
+                                borderRadius: "var(--radius-sm)",
+                                padding: "0.55rem 0.75rem",
+                                marginBottom: "0.85rem",
+                              }}
+                            >
+                              💡 <strong>Guide:</strong>{" "}
+                              {hints?.step1_type ||
+                                "Choose Single Number if you want a count, sum, or average. Choose Percentage (%) to compare one group against a total."}
+                            </div>
+
+                            <div style={{ display: "grid", gridTemplateColumns: "repeat(auto-fit, minmax(210px, 1fr))", gap: "0.75rem", marginBottom: "0.85rem" }}>
+                              <button
+                                type="button"
+                                onClick={() => {
+                                  const simpleApproaches = slot.candidate_approaches?.find((a) => a.formula_structure === "simple_aggregation");
+                                  if (simpleApproaches && !manualEditLockRef.current[slot.id]) {
+                                    handleApplyApproach(slot.id, simpleApproaches);
+                                  } else {
+                                    handleKpiFieldChange(slot.id, { formula_structure: "simple_aggregation", units: "count", precision: 0 }, true);
+                                  }
+                                }}
+                                style={{
+                                  textAlign: "left",
+                                  padding: "0.75rem 0.9rem",
+                                  borderRadius: "var(--radius-sm)",
+                                  border: !isRatioStructure ? `2px solid ${theme.palette.primary}` : `1px solid ${theme.palette.border}`,
+                                  background: !isRatioStructure ? "rgba(99, 102, 241, 0.16)" : "rgba(255,255,255,0.03)",
+                                  color: theme.palette.textPrimary,
+                                  cursor: "pointer",
+                                }}
+                              >
+                                <div style={{ fontWeight: 700, fontSize: "0.9rem" }}>
+                                  {!isRatioStructure ? "✓ " : ""}Single Number
+                                </div>
+                                <div style={{ fontSize: "0.76rem", color: theme.palette.textSecondary, marginTop: "0.2rem" }}>
+                                  Count, Total, or Average (like 573 or $6,500)
+                                </div>
+                              </button>
+
+                              <button
+                                type="button"
+                                onClick={() => {
+                                  const ratioApproach = slot.candidate_approaches?.find((a) => a.formula_structure === "ratio_percentage");
+                                  if (ratioApproach && !manualEditLockRef.current[slot.id]) {
+                                    handleApplyApproach(slot.id, ratioApproach);
+                                  } else {
+                                    handleKpiFieldChange(slot.id, { formula_structure: "ratio_percentage", units: "percentage", precision: 1 }, true);
+                                  }
+                                }}
+                                style={{
+                                  textAlign: "left",
+                                  padding: "0.75rem 0.9rem",
+                                  borderRadius: "var(--radius-sm)",
+                                  border: isRatioStructure ? `2px solid ${theme.palette.primary}` : `1px solid ${theme.palette.border}`,
+                                  background: isRatioStructure ? "rgba(99, 102, 241, 0.16)" : "rgba(255,255,255,0.03)",
+                                  color: theme.palette.textPrimary,
+                                  cursor: "pointer",
+                                }}
+                              >
+                                <div style={{ fontWeight: 700, fontSize: "0.9rem" }}>
+                                  {isRatioStructure ? "✓ " : ""}Percentage / Rate (%)
+                                </div>
+                                <div style={{ fontSize: "0.76rem", color: theme.palette.textSecondary, marginTop: "0.2rem" }}>
+                                  Part out of Total (like 16.1% or 40.8%)
+                                </div>
+                              </button>
+                            </div>
+
+                            <div style={{ display: "flex", justifyContent: "flex-end" }}>
+                              <button
+                                type="button"
+                                className="btn btn-primary"
+                                onClick={() => setGuideStep(slot.id, 2)}
+                                style={{ fontSize: "0.82rem", padding: "0.42rem 1rem", background: theme.palette.primary }}
+                              >
+                                Next: Pick Column →
+                              </button>
+                            </div>
+                          </div>
+                        )}
+
+                        {/* STEP 2: COLUMN & HOW TO CALCULATE */}
+                        {activeGuideStep === 2 && (
+                          <div>
+                            <div style={{ display: "flex", justifyContent: "space-between", alignItems: "center", flexWrap: "wrap", gap: "0.5rem", marginBottom: "0.35rem" }}>
+                              <span style={{ fontSize: "0.92rem", fontWeight: 700 }}>
+                                Step 2: Which column should we measure?
+                              </span>
+                              {hints?.suggested_column &&
+                                (op1.column !== hints.suggested_column || op1.operation !== hints.suggested_operation) && (
+                                  <button
+                                    type="button"
+                                    className="btn btn-secondary"
+                                    onClick={() => {
+                                      handleKpiFieldChange(
+                                        slot.id,
+                                        {
+                                          chosen_formula: hints.suggested_operation || "distinct_count",
+                                          operand_1: {
+                                            ...op1,
+                                            column: hints.suggested_column!,
+                                            operation: hints.suggested_operation || "distinct_count",
+                                          },
+                                          field_mappings: {
+                                            ...slot.field_mappings,
+                                            entity_column: hints.suggested_column!,
+                                            measure_column: hints.suggested_column!,
+                                          },
+                                        },
+                                        true
+                                      );
+                                    }}
+                                    style={{ fontSize: "0.75rem", padding: "0.25rem 0.65rem", borderColor: theme.palette.primary, color: theme.palette.primary }}
+                                  >
+                                    ✨ Use Hint: {hints.suggested_column} • {formatFriendlyOp(hints.suggested_operation)}
+                                  </button>
+                                )}
+                            </div>
+
+                            <div
+                              style={{
+                                fontSize: "0.82rem",
+                                color: theme.palette.textPrimary,
+                                background: "rgba(99, 102, 241, 0.1)",
+                                border: "1px solid rgba(99, 102, 241, 0.28)",
+                                borderRadius: "var(--radius-sm)",
+                                padding: "0.55rem 0.75rem",
+                                marginBottom: "0.85rem",
+                              }}
+                            >
+                              💡 <strong>Guide:</strong>{" "}
+                              {hints?.step2_measure ||
+                                "Pick the column that holds what you want to count or measure, then choose Count Unique, Total, or Average."}
+                            </div>
+
+                            {renderMeasureControls()}
+
+                            <div style={{ display: "flex", justifyContent: "space-between", marginTop: "0.9rem" }}>
+                              <button
+                                type="button"
+                                className="btn btn-secondary"
+                                onClick={() => setGuideStep(slot.id, 1)}
+                                style={{ fontSize: "0.8rem", padding: "0.38rem 0.85rem" }}
+                              >
+                                ← Back
+                              </button>
+                              <button
+                                type="button"
+                                className="btn btn-primary"
+                                onClick={() => setGuideStep(slot.id, 3)}
+                                style={{ fontSize: "0.82rem", padding: "0.42rem 1rem", background: theme.palette.primary }}
+                              >
+                                Next: Filters (Conditions) →
+                              </button>
+                            </div>
+                          </div>
+                        )}
+
+                        {/* STEP 3: FILTER CONDITIONS (+ OPTIONAL BASE IF %) */}
+                        {activeGuideStep === 3 && (
+                          <div>
+                            <div style={{ display: "flex", justifyContent: "space-between", alignItems: "center", flexWrap: "wrap", gap: "0.5rem", marginBottom: "0.35rem" }}>
+                              <span style={{ fontSize: "0.92rem", fontWeight: 700 }}>
+                                Step 3: Add any filter condition?
+                              </span>
+                              {firstSuggestedFilter && !isSuggestedFilterApplied && (
+                                <button
+                                  type="button"
+                                  className="btn btn-secondary"
+                                  onClick={() => {
+                                    fetchColumnValues(firstSuggestedFilter.column);
+                                    const nextFilters = [
+                                      ...(op1.filters || []),
+                                      {
+                                        column: firstSuggestedFilter.column,
+                                        operator: firstSuggestedFilter.operator || "equals",
+                                        value: firstSuggestedFilter.value,
+                                        logic: "AND",
+                                      },
+                                    ];
+                                    handleKpiFieldChange(
+                                      slot.id,
+                                      {
+                                        operand_1: { ...op1, filters: nextFilters },
+                                        filters: nextFilters,
+                                      },
+                                      true
+                                    );
+                                  }}
+                                  style={{ fontSize: "0.75rem", padding: "0.25rem 0.65rem", borderColor: theme.palette.primary, color: theme.palette.primary }}
+                                >
+                                  + Apply Hint: {firstSuggestedFilter.column} = {firstSuggestedFilter.value}
+                                </button>
+                              )}
+                            </div>
+
+                            <div
+                              style={{
+                                fontSize: "0.82rem",
+                                color: theme.palette.textPrimary,
+                                background: hints?.has_filter_hint
+                                  ? "rgba(245, 158, 11, 0.12)"
+                                  : "rgba(99, 102, 241, 0.1)",
+                                border: hints?.has_filter_hint
+                                  ? "1px solid rgba(245, 158, 11, 0.35)"
+                                  : "1px solid rgba(99, 102, 241, 0.28)",
+                                borderRadius: "var(--radius-sm)",
+                                padding: "0.55rem 0.75rem",
+                                marginBottom: "0.85rem",
+                              }}
+                            >
+                              💡 <strong>Guide:</strong>{" "}
+                              {hints?.step3_filter ||
+                                "Leave conditions empty to include all rows, or click + Add Condition to narrow down (for example Gender = Female)."}
+                            </div>
+
+                            {renderFilterBuilder(
+                              "operand_1",
+                              op1.filters || [],
+                              "+ Add Condition",
+                              "No filter applied yet — includes everyone in the dataset."
+                            )}
+
+                            {isRatioStructure && renderDenominatorBox()}
+
+                            <div style={{ display: "flex", justifyContent: "space-between", marginTop: "0.9rem" }}>
+                              <button
+                                type="button"
+                                className="btn btn-secondary"
+                                onClick={() => setGuideStep(slot.id, 2)}
+                                style={{ fontSize: "0.8rem", padding: "0.38rem 0.85rem" }}
+                              >
+                                ← Back
+                              </button>
+                              <button
+                                type="button"
+                                className="btn btn-primary"
+                                onClick={() => {
+                                  previewFormulaSpecQuietly(slot.id, buildFormulaSpec(slot));
+                                  setGuideStep(slot.id, 4);
+                                }}
+                                style={{ fontSize: "0.82rem", padding: "0.42rem 1rem", background: theme.palette.primary }}
+                              >
+                                Next: Check Answer →
+                              </button>
+                            </div>
+                          </div>
+                        )}
+
+                        {/* STEP 4: CHECK LIVE ANSWER & SAVE */}
+                        {activeGuideStep === 4 && (
+                          <div>
+                            <div style={{ fontSize: "0.92rem", fontWeight: 700, marginBottom: "0.55rem" }}>
+                              Step 4: Review & Save KPI Card
+                            </div>
+
+                            <div
+                              style={{
+                                display: "flex",
+                                justifyContent: "space-between",
+                                alignItems: "center",
+                                flexWrap: "wrap",
+                                gap: "1rem",
+                                padding: "0.85rem 1rem",
+                                background: isValidated ? "rgba(16, 185, 129, 0.08)" : "rgba(255,255,255,0.03)",
+                                border: `1px solid ${isValidated ? "rgba(16, 185, 129, 0.4)" : theme.palette.border}`,
+                                borderRadius: "var(--radius-sm)",
+                              }}
+                            >
+                              <div style={{ flex: 1, minWidth: "220px" }}>
+                                <div style={{ fontSize: "0.82rem", color: theme.palette.textSecondary }}>
+                                  What this calculates:
+                                </div>
+                                <div style={{ fontSize: "0.9rem", fontWeight: 600, color: theme.palette.textPrimary, marginTop: "0.15rem" }}>
+                                  {friendlyFormula}
+                                </div>
+                                {matchedCount !== undefined && totalCount !== undefined && (
+                                  <div style={{ fontSize: "0.75rem", color: theme.palette.textSecondary, marginTop: "0.25rem" }}>
+                                    Based on {matchedCount.toLocaleString()} matching rows out of {totalCount.toLocaleString()} total rows
+                                  </div>
+                                )}
+                              </div>
+
+                              <div style={{ textAlign: "right" }}>
+                                <div
+                                  style={{
+                                    fontSize: "1.9rem",
+                                    fontWeight: 800,
+                                    fontFamily: "var(--font-mono)",
+                                    color: isValidated ? "var(--accent-emerald)" : theme.palette.textPrimary,
+                                    lineHeight: 1.1,
+                                  }}
+                                >
+                                  {isPreviewing ? "..." : displayValue || "—"}
+                                </div>
+                                <button
+                                  type="button"
+                                  onClick={() => handlePreviewKpi(slot)}
+                                  disabled={isPreviewing || isCalculating}
+                                  style={{
+                                    background: "transparent",
+                                    border: "none",
+                                    color: theme.palette.primary,
+                                    fontSize: "0.74rem",
+                                    cursor: "pointer",
+                                    padding: 0,
+                                    marginTop: "0.2rem",
+                                  }}
+                                >
+                                  ↻ Recalculate
+                                </button>
+                              </div>
+                            </div>
+
+                            <div style={{ marginTop: "0.6rem" }}>
+                              <button
+                                type="button"
+                                onClick={() =>
+                                  setShowFormatOptionsIds((prev) => ({ ...prev, [slot.id]: !prev[slot.id] }))
+                                }
+                                style={{
+                                  background: "transparent",
+                                  border: "none",
+                                  color: theme.palette.textSecondary,
+                                  fontSize: "0.76rem",
+                                  cursor: "pointer",
+                                  padding: 0,
+                                }}
+                              >
+                                {isFormatOpen ? "Hide Display Format ▲" : "Adjust Unit & Decimal Places ▾"}
+                              </button>
+                              {isFormatOpen && renderFormatOptions()}
+                            </div>
+
+                            {slot.validated_result?.warnings && slot.validated_result.warnings.length > 0 && (
+                              <div style={{ fontSize: "0.75rem", color: "var(--accent-amber)", marginTop: "0.5rem" }}>
+                                {slot.validated_result.warnings.map((w, wIdx) => (
+                                  <div key={wIdx}>ℹ {w}</div>
+                                ))}
+                              </div>
+                            )}
+
+                            <div style={{ display: "flex", justifyContent: "space-between", alignItems: "center", flexWrap: "wrap", gap: "0.6rem", marginTop: "0.9rem" }}>
+                              <button
+                                type="button"
+                                className="btn btn-secondary"
+                                onClick={() => setGuideStep(slot.id, 3)}
+                                style={{ fontSize: "0.8rem", padding: "0.38rem 0.85rem" }}
+                              >
+                                ← Back to Filters
+                              </button>
+
+                              <button
+                                type="button"
+                                className="btn btn-primary"
+                                onClick={() => handleApproveAndValidateKpi(slot)}
+                                disabled={isCalculating || isPreviewing}
+                                style={{
+                                  padding: "0.45rem 1.15rem",
+                                  fontSize: "0.84rem",
+                                  background: isValidated ? "var(--accent-emerald)" : theme.palette.primary,
+                                  fontWeight: 700,
+                                }}
+                              >
+                                {isCalculating ? "Saving..." : isValidated ? "✓ Saved on Dashboard" : "✓ Save KPI Card"}
+                              </button>
+                            </div>
+                          </div>
+                        )}
+                      </div>
+                    </div>
+                  )}
+
+                  {/* ALL-FIELDS MODE (for advanced/fast users who want all controls at once) */}
+                  {isAllMode && (
+                    <div
+                      style={{
+                        background: "rgba(0,0,0,0.22)",
+                        border: `1px solid ${theme.palette.border}`,
+                        borderRadius: "var(--radius-sm)",
+                        padding: "0.95rem",
+                        display: "flex",
+                        flexDirection: "column",
+                        gap: "0.85rem",
+                      }}
+                    >
+                      <div style={{ display: "flex", gap: "0.5rem", flexWrap: "wrap", alignItems: "center", justifyContent: "space-between" }}>
+                        <div style={{ display: "flex", gap: "0.4rem", background: "rgba(0,0,0,0.3)", padding: "0.2rem", borderRadius: "var(--radius-sm)" }}>
+                          <button
+                            type="button"
+                            onClick={() => handleKpiFieldChange(slot.id, { formula_structure: "simple_aggregation", units: "count", precision: 0 }, true)}
+                            style={{
+                              padding: "0.25rem 0.65rem",
+                              fontSize: "0.75rem",
+                              borderRadius: "var(--radius-sm)",
+                              border: "none",
+                              background: !isRatioStructure ? theme.palette.primary : "transparent",
+                              color: !isRatioStructure ? "#fff" : theme.palette.textSecondary,
+                              cursor: "pointer",
+                              fontWeight: !isRatioStructure ? 600 : 400,
+                            }}
+                          >
+                            Single Number
+                          </button>
+                          <button
+                            type="button"
+                            onClick={() => handleKpiFieldChange(slot.id, { formula_structure: "ratio_percentage", units: "percentage", precision: 1 }, true)}
+                            style={{
+                              padding: "0.25rem 0.65rem",
+                              fontSize: "0.75rem",
+                              borderRadius: "var(--radius-sm)",
+                              border: "none",
+                              background: isRatioStructure ? theme.palette.primary : "transparent",
+                              color: isRatioStructure ? "#fff" : theme.palette.textSecondary,
+                              cursor: "pointer",
+                              fontWeight: isRatioStructure ? 600 : 400,
+                            }}
+                          >
+                            Percentage / Rate (%)
+                          </button>
                         </div>
+
+                        {slot.kpi_name.trim() && (
+                          <button
+                            type="button"
+                            className="btn btn-secondary"
+                            onClick={() => triggerAiInterpretation(slot.id, slot.kpi_name, true)}
+                            disabled={isInterpreting}
+                            style={{ fontSize: "0.74rem", padding: "0.25rem 0.6rem" }}
+                          >
+                            ✨ Refresh AI Hint
+                          </button>
+                        )}
+                      </div>
+
+                      {renderMeasureControls()}
+                      {renderFilterBuilder(
+                        "operand_1",
+                        op1.filters || [],
+                        "+ Add Condition",
+                        "No filter applied — includes all rows."
                       )}
+                      {isRatioStructure && renderDenominatorBox()}
+                      {renderFormatOptions()}
+
+                      <div style={{ display: "flex", justifyContent: "space-between", alignItems: "center", flexWrap: "wrap", gap: "0.75rem", paddingTop: "0.5rem", borderTop: "1px solid rgba(255,255,255,0.08)" }}>
+                        <div style={{ fontSize: "0.82rem", color: theme.palette.textSecondary }}>
+                          {displayValue ? (
+                            <span>
+                              Result: <strong style={{ color: theme.palette.textPrimary, fontFamily: "var(--font-mono)", fontSize: "1.05rem" }}>{displayValue}</strong>
+                            </span>
+                          ) : (
+                            <span>Click Preview to check or Save KPI Card.</span>
+                          )}
+                        </div>
+                        <div style={{ display: "flex", gap: "0.5rem" }}>
+                          <button
+                            type="button"
+                            className="btn btn-secondary"
+                            onClick={() => handlePreviewKpi(slot)}
+                            disabled={isPreviewing || isCalculating}
+                            style={{ fontSize: "0.8rem", padding: "0.4rem 0.85rem" }}
+                          >
+                            {isPreviewing ? "Checking..." : "Preview"}
+                          </button>
+                          <button
+                            type="button"
+                            className="btn btn-primary"
+                            onClick={() => handleApproveAndValidateKpi(slot)}
+                            disabled={isCalculating || isPreviewing}
+                            style={{
+                              padding: "0.4rem 1rem",
+                              fontSize: "0.82rem",
+                              background: isValidated ? "var(--accent-emerald)" : theme.palette.primary,
+                              fontWeight: 700,
+                            }}
+                          >
+                            {isCalculating ? "Saving..." : isValidated ? "✓ Saved on Dashboard" : "✓ Save KPI Card"}
+                          </button>
+                        </div>
+                      </div>
                     </div>
                   )}
                 </div>
@@ -2936,33 +3266,15 @@ export function DashboardConfigView({
               className="btn btn-secondary"
               onClick={() => setActiveStep("identity")}
             >
-              ← Back to Identity & Logo
+              ← Back
             </button>
-            <div style={{ display: "flex", gap: "0.5rem" }}>
-              <button
-                type="button"
-                className="btn btn-secondary"
-                onClick={async () => {
-                  await handleSaveDraft();
-                  if (onSaveDraftAndExit) onSaveDraftAndExit();
-                }}
-                style={{
-                  borderColor: "rgba(245, 158, 11, 0.4)",
-                  color: "#f59e0b",
-                  fontWeight: 600,
-                }}
-                title="Save current KPI progress as draft and return to Home"
-              >
-                💾 Save Draft & Exit
-              </button>
-              <button
-                className="btn btn-primary"
-                onClick={() => setActiveStep("charts")}
-                style={{ background: theme.palette.primary }}
-              >
-                Proceed to Charts & Visualizations →
-              </button>
-            </div>
+            <button
+              className="btn btn-primary"
+              onClick={() => setActiveStep("charts")}
+              style={{ background: theme.palette.primary }}
+            >
+              Next: Charts →
+            </button>
           </div>
         </div>
       )}
@@ -3301,24 +3613,28 @@ export function DashboardConfigView({
                             }}
                           >
                             {[
-                              { id: "stacked_100_column", name: "100% Stacked Col", icon: "📶" },
-                              { id: "stacked_100_bar", name: "100% Stacked Bar", icon: "💳" },
-                              { id: "clustered_column", name: "Clustered Col", icon: "📊" },
-                              { id: "clustered_bar", name: "Clustered Bar", icon: "📑" },
-                              { id: "donut", name: "Donut Chart", icon: "🍩" },
                               { id: "pie", name: "Pie Chart", icon: "🥧" },
-                              { id: "treemap", name: "Treemap", icon: "🗂️" },
-                              { id: "heatmap", name: "Matrix Heatmap", icon: "▦" },
+                              { id: "donut", name: "Donut Chart", icon: "🍩" },
                               { id: "column", name: "Column", icon: "🏢" },
                               { id: "bar", name: "Bar", icon: "📄" },
+                              { id: "clustered_column", name: "Clustered Col", icon: "📊" },
+                              { id: "clustered_bar", name: "Clustered Bar", icon: "📑" },
+                              { id: "stacked_100_column", name: "100% Stacked Col", icon: "📶" },
+                              { id: "stacked_100_bar", name: "100% Stacked Bar", icon: "💳" },
                               { id: "line", name: "Line Chart", icon: "📈" },
                               { id: "area", name: "Area Chart", icon: "📉" },
+                              { id: "treemap", name: "Treemap", icon: "🗂️" },
+                              { id: "heatmap", name: "Matrix Heatmap", icon: "▦" },
                               { id: "scatter", name: "Scatter Plot", icon: "🎯" },
                               { id: "histogram", name: "Histogram", icon: "📊" },
                               { id: "funnel", name: "Funnel", icon: "🪜" },
                               { id: "pareto", name: "Pareto (80/20)", icon: "📐" },
                               { id: "table", name: "Table Matrix", icon: "📋" },
-                            ].map((vType) => {
+                            ]
+                              .sort((a, b) =>
+                                a.id === chart.recommended_type ? -1 : b.id === chart.recommended_type ? 1 : 0
+                              )
+                              .map((vType) => {
                               const isCurrent = (chart.chosen_type || chart.recommended_type) === vType.id;
                               const isRecommended = chart.recommended_type === vType.id;
                               
@@ -3646,77 +3962,69 @@ export function DashboardConfigView({
       )}
 
       {/* ==================================================================== */}
-      {/* SECTION C: SLICERS & FILTERS CONFIGURATION */}
-      {/* ==================================================================== */}
-      {/* ==================================================================== */}
-      {/* SECTION C: SLICERS & FILTERS CONFIGURATION */}
+      {/* SECTION C: DASHBOARD FILTERS (Clean & Student-Friendly)              */}
       {/* ==================================================================== */}
       {activeStep === "slicers" && (
         <div id="section-c-slicers-container">
           <div
             style={{
-              marginBottom: "1.25rem",
+              marginBottom: "1.1rem",
               display: "flex",
               justifyContent: "space-between",
               alignItems: "flex-start",
               flexWrap: "wrap",
-              gap: "1rem",
+              gap: "0.75rem",
             }}
           >
             <div>
               <div style={{ display: "flex", alignItems: "center", gap: "0.5rem" }}>
-                <span style={{ fontSize: "1.3rem" }}>⚡</span>
-                <h3 style={{ fontSize: "1.35rem", fontWeight: 700, margin: 0 }}>
-                  Slicers & Interactive Filters
+                <h3 style={{ fontSize: "1.25rem", fontWeight: 700, margin: 0 }}>
+                  Dashboard Filters
                 </h3>
                 <span
                   className="badge"
                   style={{
-                    fontSize: "0.75rem",
-                    padding: "0.25rem 0.65rem",
+                    fontSize: "0.74rem",
+                    padding: "0.22rem 0.6rem",
                     background:
                       selectedSlicers.length >= 2 && selectedSlicers.length <= 4
                         ? "rgba(16, 185, 129, 0.2)"
-                        : "rgba(99, 102, 241, 0.2)",
+                        : "rgba(99, 102, 241, 0.18)",
                     color:
                       selectedSlicers.length >= 2 && selectedSlicers.length <= 4
                         ? "var(--accent-emerald)"
-                        : "var(--accent-indigo)",
+                        : theme.palette.primary,
                     fontWeight: 600,
                   }}
                 >
-                  {selectedSlicers.length} Selected (Recommended: 2–4)
+                  {selectedSlicers.length} Selected
                 </span>
               </div>
               <p
                 style={{
                   fontSize: "0.85rem",
                   color: theme.palette.textSecondary,
-                  margin: "0.35rem 0 0 0",
-                  maxWidth: "750px",
-                  lineHeight: 1.45,
+                  margin: "0.25rem 0 0 0",
                 }}
               >
-                Choose 2 to 4 key business dimensions to filter your dashboard. Selected slicers allow viewers to slice and cross-filter all KPIs and charts in real time.
+                Pick 2–4 filters so viewers can filter your dashboard (for example by Department or Gender).
               </p>
             </div>
 
-            {/* Quick Action Presets */}
             <div style={{ display: "flex", gap: "0.5rem", alignItems: "center" }}>
               <button
                 type="button"
                 className="btn btn-secondary"
                 onClick={handleSelectTopRecommendedSlicers}
                 style={{
-                  fontSize: "0.8rem",
-                  padding: "0.35rem 0.75rem",
+                  fontSize: "0.78rem",
+                  padding: "0.32rem 0.72rem",
                   borderColor: theme.palette.primary,
                   color: theme.palette.primary,
                   fontWeight: 600,
                 }}
-                title="Automatically select top 3 recommended business dimensions"
               >
-                ✨ Quick Pick Top 3
+                ✨ Auto-Pick Top 3
               </button>
               {selectedSlicers.length > 0 && (
                 <button
@@ -3724,69 +4032,38 @@ export function DashboardConfigView({
                   className="btn btn-secondary"
                   onClick={handleClearAllSlicers}
                   style={{
-                    fontSize: "0.8rem",
-                    padding: "0.35rem 0.65rem",
+                    fontSize: "0.78rem",
+                    padding: "0.32rem 0.65rem",
                     color: theme.palette.textSecondary,
                   }}
-                  title="Clear all active slicers"
                 >
-                  ✕ Clear All
+                  Clear
                 </button>
               )}
             </div>
           </div>
 
-          {/* 1. RECOMMENDED DIMENSIONS QUICK-PICK PILLS */}
+          {/* 1. UNIFIED FILTER PICKER (Recommended Pills + Inline More Columns) */}
           <div
             className="card"
             style={{
-              padding: "1rem 1.25rem",
+              padding: "1rem 1.2rem",
               background: "rgba(99, 102, 241, 0.05)",
               border: `1px solid ${theme.palette.border}`,
               borderRadius: "var(--radius-md)",
-              marginBottom: "1.5rem",
+              marginBottom: "1.25rem",
             }}
           >
-            <div
-              style={{
-                display: "flex",
-                alignItems: "center",
-                justifyContent: "space-between",
-                marginBottom: "0.75rem",
-              }}
-            >
-              <strong
-                style={{
-                  fontSize: "0.85rem",
-                  textTransform: "uppercase",
-                  letterSpacing: "0.05em",
-                  color: theme.palette.textSecondary,
-                }}
-              >
-                🎯 Recommended Filter Dimensions (Click to Toggle)
-              </strong>
-              <span style={{ fontSize: "0.75rem", color: theme.palette.textSecondary }}>
-                Click any dimension pill below to add or remove it
-              </span>
+            <div style={{ fontSize: "0.8rem", fontWeight: 700, color: theme.palette.textSecondary, marginBottom: "0.65rem" }}>
+              1. Choose Filters (click to turn on/off)
             </div>
 
-            <div style={{ display: "flex", flexWrap: "wrap", gap: "0.6rem" }}>
+            <div style={{ display: "flex", flexWrap: "wrap", gap: "0.55rem" }}>
               {candidateSlicers
-                .filter(
-                  (c) =>
-                    c &&
-                    c.column &&
-                    !c.column.toLowerCase().includes("attrition") &&
-                    !c.column.toLowerCase().endsWith("id")
-                )
+                .filter((c) => c && c.column && !c.column.toLowerCase().endsWith("id"))
                 .slice(0, 10)
                 .map((cand) => {
                   const isSelected = selectedSlicers.some((s) => s.column === cand.column);
-                  const distinctDisplay =
-                    cand.cardinality ||
-                    cand.distinct_count ||
-                    (Array.isArray(cand.options) ? cand.options.length : "");
-
                   return (
                     <button
                       key={cand.column}
@@ -3795,254 +4072,196 @@ export function DashboardConfigView({
                       style={{
                         display: "inline-flex",
                         alignItems: "center",
-                        gap: "0.5rem",
-                        padding: "0.45rem 0.85rem",
+                        gap: "0.4rem",
+                        padding: "0.4rem 0.85rem",
                         borderRadius: "9999px",
-                        fontSize: "0.85rem",
+                        fontSize: "0.84rem",
                         fontWeight: isSelected ? 700 : 500,
                         cursor: "pointer",
                         transition: "all 0.15s ease",
-                        background: isSelected
-                          ? theme.palette.primary
-                          : "rgba(255, 255, 255, 0.06)",
+                        background: isSelected ? theme.palette.primary : "rgba(255, 255, 255, 0.06)",
                         color: isSelected ? "#FFFFFF" : theme.palette.textPrimary,
-                        border: isSelected
-                          ? `1px solid ${theme.palette.primary}`
-                          : `1px solid ${theme.palette.border}`,
-                        boxShadow: isSelected
-                          ? "0 2px 8px rgba(99, 102, 241, 0.35)"
-                          : "none",
+                        border: isSelected ? `1px solid ${theme.palette.primary}` : `1px solid ${theme.palette.border}`,
                       }}
                     >
                       <span>{isSelected ? "✓" : "+"}</span>
                       <span>{cand.column}</span>
-                      {distinctDisplay && (
-                        <span
-                          style={{
-                            fontSize: "0.7rem",
-                            padding: "0.1rem 0.4rem",
-                            borderRadius: "9999px",
-                            background: isSelected
-                              ? "rgba(0,0,0,0.2)"
-                              : "rgba(255,255,255,0.08)",
-                            color: isSelected ? "#FFFFFF" : theme.palette.textSecondary,
-                          }}
-                        >
-                          {distinctDisplay}
-                        </span>
-                      )}
                     </button>
                   );
                 })}
             </div>
-          </div>
 
-          {/* 2. ACTIVE SLICERS CONFIGURATION (SIMPLE & CLEAN) */}
-          <div style={{ marginBottom: "1.5rem" }}>
+            {/* Compact inline selector for any other column */}
             <div
               style={{
                 display: "flex",
                 alignItems: "center",
-                justifyContent: "space-between",
-                marginBottom: "0.75rem",
+                gap: "0.5rem",
+                flexWrap: "wrap",
+                marginTop: "0.85rem",
+                paddingTop: "0.75rem",
+                borderTop: "1px solid rgba(255,255,255,0.08)",
               }}
             >
-              <div style={{ display: "flex", alignItems: "center", gap: "0.5rem" }}>
-                <span style={{ fontSize: "1.1rem" }}>📋</span>
-                <h4 style={{ margin: 0, fontSize: "1rem", fontWeight: 700 }}>
-                  Active Dashboard Slicers ({selectedSlicers.length})
-                </h4>
-              </div>
-              <span style={{ fontSize: "0.8rem", color: theme.palette.textSecondary }}>
-                Choose the display style for each filter on your dashboard
+              <span style={{ fontSize: "0.78rem", color: theme.palette.textSecondary, fontWeight: 600 }}>
+                More columns:
               </span>
+              <select
+                id="custom-slicer-column-select"
+                value={customSlicerCol}
+                onChange={(e) => setCustomSlicerCol(e.target.value)}
+                style={{
+                  padding: "0.32rem 0.55rem",
+                  fontSize: "0.8rem",
+                  background: "var(--bg-input)",
+                  border: `1px solid ${theme.palette.border}`,
+                  color: "var(--text-primary)",
+                  borderRadius: "var(--radius-sm)",
+                  minWidth: "170px",
+                }}
+              >
+                <option value="">Choose column...</option>
+                {availableColumns
+                  .filter((col) => !selectedSlicers.some((s) => s.column === col))
+                  .map((col) => (
+                    <option key={col} value={col}>
+                      {col}
+                    </option>
+                  ))}
+              </select>
+              <button
+                id="add-custom-slicer-btn"
+                type="button"
+                className="btn btn-secondary"
+                onClick={handleAddCustomSlicer}
+                disabled={!customSlicerCol}
+                style={{
+                  padding: "0.32rem 0.75rem",
+                  fontSize: "0.78rem",
+                  fontWeight: 600,
+                }}
+              >
+                + Add
+              </button>
+            </div>
+          </div>
+
+          {/* 2. SLIM ACTIVE FILTERS LIST */}
+          <div style={{ marginBottom: "1.25rem" }}>
+            <div style={{ fontSize: "0.84rem", fontWeight: 700, color: theme.palette.textSecondary, marginBottom: "0.6rem" }}>
+              2. Your Selected Filters ({selectedSlicers.length})
             </div>
 
             {selectedSlicers.length === 0 ? (
               <div
                 className="card"
                 style={{
-                  padding: "2rem",
+                  padding: "1.5rem",
                   textAlign: "center",
                   background: "rgba(0,0,0,0.2)",
                   border: `1px dashed ${theme.palette.border}`,
                   borderRadius: "var(--radius-md)",
                 }}
               >
-                <p style={{ margin: 0, color: theme.palette.textSecondary, fontSize: "0.9rem" }}>
-                  No slicers selected yet. Click any recommended dimension pill above or select a column below to activate a dashboard filter.
+                <p style={{ margin: 0, color: theme.palette.textSecondary, fontSize: "0.86rem" }}>
+                  No filters selected yet. Click any column above or auto-pick the top 3.
                 </p>
                 <button
                   type="button"
                   className="btn btn-primary"
                   onClick={handleSelectTopRecommendedSlicers}
                   style={{
-                    marginTop: "0.75rem",
+                    marginTop: "0.65rem",
                     fontSize: "0.8rem",
                     background: theme.palette.primary,
                   }}
                 >
-                  ✨ Select Top 3 Slicers Now
+                  ✨ Auto-Pick Top 3
                 </button>
               </div>
             ) : (
-              <div style={{ display: "flex", flexDirection: "column", gap: "0.75rem" }}>
-                {selectedSlicers.map((slicer, idx) => {
-                  const candidateInfo = candidateSlicers.find(
-                    (c) => c && c.column === slicer.column
-                  );
+              <div style={{ display: "flex", flexDirection: "column", gap: "0.55rem" }}>
+                {selectedSlicers.map((slicer) => {
+                  const candidateInfo = candidateSlicers.find((c) => c && c.column === slicer.column);
                   const sampleOpts = candidateInfo?.options || [];
+                  const sampleText = Array.isArray(sampleOpts) && sampleOpts.length > 0
+                    ? sampleOpts
+                        .slice(0, 3)
+                        .map((opt: any) => (typeof opt === "object" ? opt.value || opt.label || String(opt) : String(opt)))
+                        .join(", ")
+                    : "";
 
                   return (
                     <div
                       key={slicer.column}
                       className="card"
                       style={{
-                        padding: "0.9rem 1.25rem",
+                        padding: "0.65rem 1rem",
                         background: theme.palette.cardBg,
                         border: `1px solid ${theme.palette.border}`,
-                        borderRadius: "var(--radius-md)",
+                        borderRadius: "var(--radius-sm)",
                         display: "flex",
                         alignItems: "center",
                         justifyContent: "space-between",
                         flexWrap: "wrap",
-                        gap: "1rem",
-                        boxShadow: "0 2px 6px rgba(0,0,0,0.15)",
+                        gap: "0.75rem",
                       }}
                     >
-                      {/* Left: Column Name & Sample Values Preview */}
-                      <div style={{ minWidth: "220px", flex: "1 1 240px" }}>
-                        <div style={{ display: "flex", alignItems: "center", gap: "0.5rem" }}>
-                          <span
-                            style={{
-                              fontSize: "0.8rem",
-                              color: theme.palette.textSecondary,
-                              fontWeight: 700,
-                            }}
-                          >
-                            #{idx + 1}
+                      <div style={{ display: "flex", alignItems: "baseline", gap: "0.6rem", flex: "1 1 200px", flexWrap: "wrap" }}>
+                        <strong style={{ fontSize: "0.92rem", color: theme.palette.textPrimary }}>
+                          ✓ {slicer.column}
+                        </strong>
+                        {sampleText && (
+                          <span style={{ fontSize: "0.75rem", color: theme.palette.textSecondary }}>
+                            e.g. {sampleText}
                           </span>
-                          <strong style={{ fontSize: "0.95rem", color: theme.palette.textPrimary }}>
-                            {slicer.column}
-                          </strong>
-                          <span
-                            className="badge"
-                            style={{
-                              fontSize: "0.65rem",
-                              background: "rgba(255,255,255,0.08)",
-                              color: theme.palette.textSecondary,
-                            }}
-                          >
-                            {(slicer.field_type || "categorical").toUpperCase()}
-                          </span>
-                        </div>
-
-                        {/* Sample preview tags */}
-                        {Array.isArray(sampleOpts) && sampleOpts.length > 0 && (
-                          <div
-                            style={{
-                              display: "flex",
-                              gap: "0.3rem",
-                              marginTop: "0.35rem",
-                              flexWrap: "wrap",
-                            }}
-                          >
-                            {sampleOpts.slice(0, 4).map((opt: any, oIdx: number) => {
-                              const label =
-                                typeof opt === "object"
-                                  ? opt.value || opt.label || String(opt)
-                                  : String(opt);
-                              return (
-                                <span
-                                  key={oIdx}
-                                  style={{
-                                    fontSize: "0.7rem",
-                                    padding: "0.1rem 0.35rem",
-                                    borderRadius: "4px",
-                                    background: "rgba(255,255,255,0.05)",
-                                    color: theme.palette.textSecondary,
-                                  }}
-                                >
-                                  {label}
-                                </span>
-                              );
-                            })}
-                            {sampleOpts.length > 4 && (
-                              <span
-                                style={{
-                                  fontSize: "0.7rem",
-                                  color: theme.palette.textSecondary,
-                                }}
-                              >
-                                +{sampleOpts.length - 4} more
-                              </span>
-                            )}
-                          </div>
                         )}
                       </div>
 
-                      {/* Right: View Style Selector & Remove Button */}
-                      <div
-                        style={{
-                          display: "flex",
-                          alignItems: "center",
-                          gap: "0.75rem",
-                          flexWrap: "wrap",
-                        }}
-                      >
-                        <div style={{ display: "flex", alignItems: "center", gap: "0.4rem" }}>
-                          <label
-                            style={{
-                              fontSize: "0.75rem",
-                              color: theme.palette.textSecondary,
-                              fontWeight: 500,
-                            }}
-                          >
-                            Display Style:
-                          </label>
-                          <select
-                            value={slicer.control_type || "chips"}
-                            onChange={(e) =>
-                              handleUpdateSlicerConfig(slicer.column, {
-                                control_type: e.target.value as any,
-                              })
-                            }
-                            style={{
-                              padding: "0.35rem 0.6rem",
-                              fontSize: "0.8rem",
-                              background: "var(--bg-input)",
-                              border: `1px solid ${theme.palette.border}`,
-                              color: "var(--text-primary)",
-                              borderRadius: "var(--radius-sm)",
-                              cursor: "pointer",
-                            }}
-                          >
-                            <option value="chips">🏷️ Pills / Chips (Grid View)</option>
-                            <option value="list">📋 List View / Vertical Cards</option>
-                            <option value="dropdown">▾ Single Dropdown</option>
-                            <option value="multi_select">📑 Multi-Select Dropdown</option>
-                            {slicer.field_type === "date" && (
-                              <option value="date_range">📅 Date Range Picker</option>
-                            )}
-                          </select>
-                        </div>
+                      <div style={{ display: "flex", alignItems: "center", gap: "0.6rem" }}>
+                        <label style={{ fontSize: "0.75rem", color: theme.palette.textSecondary }}>
+                          Style:
+                        </label>
+                        <select
+                          value={slicer.control_type || "chips"}
+                          onChange={(e) =>
+                            handleUpdateSlicerConfig(slicer.column, {
+                              control_type: e.target.value as any,
+                            })
+                          }
+                          style={{
+                            padding: "0.3rem 0.55rem",
+                            fontSize: "0.78rem",
+                            background: "var(--bg-input)",
+                            border: `1px solid ${theme.palette.border}`,
+                            color: "var(--text-primary)",
+                            borderRadius: "var(--radius-sm)",
+                            cursor: "pointer",
+                          }}
+                        >
+                          <option value="chips">Buttons (Chips)</option>
+                          <option value="dropdown">Dropdown</option>
+                          <option value="multi_select">Multi-Select</option>
+                          <option value="list">List View</option>
+                          {slicer.field_type === "date" && (
+                            <option value="date_range">Date Range</option>
+                          )}
+                        </select>
 
                         <button
                           type="button"
                           onClick={() => handleRemoveCustomSlicer(slicer.column)}
                           style={{
-                            background: "rgba(244, 63, 94, 0.1)",
-                            border: "1px solid rgba(244, 63, 94, 0.3)",
+                            background: "transparent",
+                            border: "none",
                             color: "var(--accent-rose)",
-                            padding: "0.35rem 0.65rem",
-                            borderRadius: "var(--radius-sm)",
-                            fontSize: "0.75rem",
+                            padding: "0.2rem 0.4rem",
+                            fontSize: "0.85rem",
                             cursor: "pointer",
-                            fontWeight: 600,
                           }}
-                          title="Remove this slicer filter"
+                          title="Remove filter"
                         >
-                          ✕ Remove
+                          ✕
                         </button>
                       </div>
                     </div>
@@ -4052,100 +4271,13 @@ export function DashboardConfigView({
             )}
           </div>
 
-          {/* 3. ADD ANY OTHER COLUMN TOOLBAR */}
-          <div
-            className="card"
-            style={{
-              padding: "0.85rem 1.25rem",
-              background: "rgba(255, 255, 255, 0.02)",
-              border: `1px solid ${theme.palette.border}`,
-              borderRadius: "var(--radius-md)",
-              marginBottom: "1.5rem",
-              display: "flex",
-              alignItems: "center",
-              justifyContent: "space-between",
-              flexWrap: "wrap",
-              gap: "0.75rem",
-            }}
-          >
-            <div style={{ display: "flex", alignItems: "center", gap: "0.4rem" }}>
-              <span style={{ fontSize: "1rem" }}>➕</span>
-              <span style={{ fontSize: "0.85rem", fontWeight: 600 }}>
-                Need another column as a slicer?
-              </span>
-            </div>
-
-            <div style={{ display: "flex", alignItems: "center", gap: "0.5rem", flexWrap: "wrap" }}>
-              <select
-                id="custom-slicer-column-select"
-                value={customSlicerCol}
-                onChange={(e) => setCustomSlicerCol(e.target.value)}
-                style={{
-                  padding: "0.35rem 0.6rem",
-                  fontSize: "0.8rem",
-                  background: "var(--bg-input)",
-                  border: `1px solid ${theme.palette.border}`,
-                  color: "var(--text-primary)",
-                  borderRadius: "var(--radius-sm)",
-                  minWidth: "180px",
-                }}
-              >
-                <option value="">Choose Column...</option>
-                {availableColumns
-                  .filter((col) => !selectedSlicers.some((s) => s.column === col))
-                  .map((col) => (
-                    <option key={col} value={col}>
-                      {col}
-                    </option>
-                  ))}
-              </select>
-
-              <select
-                id="custom-slicer-control-select"
-                value={customSlicerControl}
-                onChange={(e) => setCustomSlicerControl(e.target.value as any)}
-                style={{
-                  padding: "0.35rem 0.6rem",
-                  fontSize: "0.8rem",
-                  background: "var(--bg-input)",
-                  border: `1px solid ${theme.palette.border}`,
-                  color: "var(--text-primary)",
-                  borderRadius: "var(--radius-sm)",
-                }}
-              >
-                <option value="chips">🏷️ Pills / Chips</option>
-                <option value="list">📋 List View</option>
-                <option value="dropdown">▾ Single Dropdown</option>
-                <option value="multi_select">📑 Multi-Select Dropdown</option>
-                <option value="date_range">📅 Date Range</option>
-              </select>
-
-              <button
-                id="add-custom-slicer-btn"
-                type="button"
-                className="btn btn-primary"
-                onClick={handleAddCustomSlicer}
-                disabled={!customSlicerCol}
-                style={{
-                  padding: "0.35rem 0.85rem",
-                  fontSize: "0.8rem",
-                  background: customSlicerCol ? theme.palette.primary : "var(--bg-surface)",
-                  cursor: customSlicerCol ? "pointer" : "not-allowed",
-                  fontWeight: 600,
-                }}
-              >
-                + Add
-              </button>
-            </div>
-          </div>
-
-          {/* 4. NAVIGATION BAR */}
+          {/* 3. CLEAN NAVIGATION BAR */}
           <div
             style={{
               display: "flex",
               justifyContent: "space-between",
               alignItems: "center",
-              marginTop: "1.75rem",
+              marginTop: "1.5rem",
               gap: "0.75rem",
               flexWrap: "wrap",
             }}
@@ -4160,43 +4292,23 @@ export function DashboardConfigView({
             >
               ← Back to Charts
             </button>
-            <div style={{ display: "flex", gap: "0.5rem" }}>
-              <button
-                type="button"
-                className="btn btn-secondary"
-                onClick={async () => {
-                  await handleSaveDraft();
-                  if (onSaveDraftAndExit) onSaveDraftAndExit();
-                }}
-                style={{
-                  borderColor: "rgba(245, 158, 11, 0.4)",
-                  color: "#f59e0b",
-                  fontWeight: 600,
-                }}
-                title="Save current slicers progress as draft and return to Home"
-              >
-                💾 Save Draft & Exit
-              </button>
-              <button
-                id="btn-proceed-to-review"
-                type="button"
-                className="btn btn-primary"
-                onClick={() => {
-                  setActiveStep("review");
-                  window.scrollTo({ top: 0, behavior: "smooth" });
-                }}
-                style={{
-                  background: theme.palette.primary,
-                  padding: "0.6rem 1.4rem",
-                  fontWeight: 700,
-                  fontSize: "0.95rem",
-                  boxShadow: "0 4px 14px rgba(99, 102, 241, 0.3)",
-                  cursor: "pointer",
-                }}
-              >
-                Proceed to Final Review & Validation →
-              </button>
-            </div>
+            <button
+              id="btn-proceed-to-review"
+              type="button"
+              className="btn btn-primary"
+              onClick={() => {
+                setActiveStep("review");
+                window.scrollTo({ top: 0, behavior: "smooth" });
+              }}
+              style={{
+                background: theme.palette.primary,
+                padding: "0.55rem 1.3rem",
+                fontWeight: 700,
+                fontSize: "0.92rem",
+              }}
+            >
+              Next: Final Review →
+            </button>
           </div>
         </div>
       )}

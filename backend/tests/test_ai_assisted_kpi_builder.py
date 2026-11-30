@@ -234,3 +234,28 @@ def test_7_generalize_across_departments_sales_measure(workforce_dataset):
     assert data["operand_1"]["column"] == "Monthly_Salary"
     assert data["operand_1"]["operation"] == "average"
     assert data["units"] == "currency"
+
+
+def test_8_guided_categorical_filter_and_attrition_options():
+    """Verify 'Female Employees' detects Gender='Female' (not EmployeeCount sum) and 'Attrition' offers Count & % options."""
+    df = pd.DataFrame({
+        "EmpID": ["E1", "E2", "E3", "E4"],
+        "Gender": ["Female", "Male", "Female", "Male"],
+        "Attrition": ["Yes", "No", "No", "No"],
+        "EmployeeCount": [1, 1, 1, 1],
+        "MonthlyIncome": [5000, 6000, 7000, 8000],
+    })
+
+    female_prop = interpret_kpi_request("Female Employees", df)
+    assert female_prop["operand_1"]["column"] == "EmpID"
+    assert female_prop["operand_1"]["operation"] == "distinct_count"
+    assert female_prop["operand_1"]["filters"][0]["column"] == "Gender"
+    assert female_prop["operand_1"]["filters"][0]["value"] == "Female"
+    assert female_prop["guided_hints"]["has_filter_hint"] is True
+    assert any(a["formula_structure"] == "simple_aggregation" for a in female_prop["candidate_approaches"])
+    assert any(a["formula_structure"] == "ratio_percentage" for a in female_prop["candidate_approaches"])
+
+    attr_prop = interpret_kpi_request("Attrition", df)
+    assert any(a["id"] == "leavers_count_only" and a["formula_structure"] == "simple_aggregation" for a in attr_prop["candidate_approaches"])
+    assert any(a["formula_structure"] == "ratio_percentage" for a in attr_prop["candidate_approaches"])
+    assert "guided_hints" in attr_prop

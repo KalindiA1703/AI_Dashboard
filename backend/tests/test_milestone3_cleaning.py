@@ -378,9 +378,17 @@ def test_12_placeholders_and_formula_errors():
     assert "checks_performed" in report
     assert len(report["checks_performed"]) > 5
 
-    # Check for formula error in cost
+    # Check for formula error in cost and verify recommended fix clears it cleanly
     assert "issue_formula_error_cost" in issues
     assert issues["issue_formula_error_cost"]["affected_count"] == 1
+    formula_fix = issues["issue_formula_error_cost"]["recommended_actions"][0]
+    fix_resp = client.post(
+        f"/api/datasets/{dataset_id}/clean/apply",
+        json={"action": formula_fix["action"], "params": formula_fix["params"], "approved": True}
+    )
+    assert fix_resp.status_code == 200
+    cost_col = next(c for c in fix_resp.json()["columns"] if c["name"] == "cost")
+    assert cost_col["null_count"] == 1
 
 def test_13_numbers_stored_as_text_conversion():
     """Verify detection of formatted currency/numbers in text columns and safe conversion."""

@@ -238,12 +238,45 @@ def test_comprehensive_catalogue_with_treemap_and_pie(enterprise_hr_dataset):
 
 
 def test_two_categorical_gender_and_attrition(enterprise_hr_dataset):
-    """Test specifically Gender vs Attrition as highlighted in user feedback."""
+    """Test specifically Gender vs Attrition: compact 2-group split should recommend Pie Chart (not stacked)."""
     res = recommend_chart_configuration(enterprise_hr_dataset, ["Gender", "Attrition"])
     assert res["status"] == "success"
-    assert res["recommended_type"] in ["stacked_100_column", "stacked_100_bar"]
-    # Verify both pie, donut, treemap and clustered charts are provided
-    for expected_type in ["pie", "donut", "treemap", "clustered_column", "bar"]:
+    assert res["recommended_type"] == "pie"
+    # Verify stacked, donut, treemap and clustered alternatives remain ready
+    for expected_type in ["pie", "donut", "treemap", "clustered_column", "stacked_100_column", "bar"]:
         assert expected_type in res["previews_by_type"], f"Expected {expected_type} in previews_by_type"
         assert len(res["previews_by_type"][expected_type]) > 0
+
+
+def test_diverse_chart_recommendations_across_domains():
+    """Verify distinct datasets recommend the most fitting visuals instead of stacked-only."""
+    # 1. Economy Time-Series (integer Year + GDP -> Line Chart sorted chronologically)
+    econ_df = pd.DataFrame({
+        "Year": [2022, 2020, 2023, 2021],
+        "GDP": [3.4, 2.7, 3.7, 3.1],
+    })
+    res_econ = recommend_chart_configuration(econ_df, ["Year", "GDP"])
+    assert res_econ["recommended_type"] == "line"
+    assert [p["category"] for p in res_econ["preview_data"]] == ["2020", "2021", "2022", "2023"]
+
+    # 2. High-skew Sales Categories -> Pareto Chart
+    sales_df = pd.DataFrame({
+        "Product": ["A", "B", "C", "D", "E", "F", "G", "H"],
+        "Sales": [50000, 30000, 10000, 2000, 1500, 1000, 500, 300],
+    })
+    res_sales = recommend_chart_configuration(sales_df, ["Product", "Sales"])
+    assert res_sales["recommended_type"] == "pareto"
+
+    # 3. Single Binary Demographic -> Pie Chart
+    demo_df = pd.DataFrame({"Gender": ["Female", "Male", "Female", "Female"]})
+    res_demo = recommend_chart_configuration(demo_df, ["Gender"])
+    assert res_demo["recommended_type"] == "pie"
+
+    # 4. 8 JobRoles + Attrition -> Clustered Bar (not stacked bar)
+    roles_df = pd.DataFrame({
+        "JobRole": [f"Role_{i}" for i in range(1, 9)] * 2,
+        "Attrition": ["Yes", "No"] * 8,
+    })
+    res_roles = recommend_chart_configuration(roles_df, ["JobRole", "Attrition"])
+    assert res_roles["recommended_type"] == "clustered_bar"
 

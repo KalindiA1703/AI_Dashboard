@@ -195,9 +195,9 @@ export const UploadZone: React.FC<UploadZoneProps> = ({ onUploadSuccess }) => {
           </svg>
         </div>
 
-        <h2 className="upload-heading">Select or Drop Your Tabular Dataset</h2>
+        <h2 className="upload-heading">Upload Your Excel or CSV File</h2>
         <p className="upload-subtext">
-          Upload CSV or Excel files. Files are verified locally with magic-byte validation and OS-level immutability locks.
+          Drop your spreadsheet here to inspect it and clean any issues. Your original file stays 100% private on your computer.
         </p>
 
         <div className="file-specs">
