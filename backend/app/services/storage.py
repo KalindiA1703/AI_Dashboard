@@ -106,6 +106,31 @@ class StorageEngine:
                 except sqlite3.OperationalError:
                     pass
 
+            for col_name, col_type in [
+                ("analysis_mode", "TEXT DEFAULT 'standard'"),
+                ("ingestion_meta", "TEXT"),
+            ]:
+                try:
+                    conn.execute(f"ALTER TABLE datasets ADD COLUMN {col_name} {col_type};")
+                except sqlite3.OperationalError:
+                    pass
+
+    def update_dataset_mode(self, dataset_id: str, mode: str) -> None:
+        """Persist active analysis mode ('standard' or 'advanced') for a dataset."""
+        with self._get_connection() as conn:
+            conn.execute(
+                "UPDATE datasets SET analysis_mode = ? WHERE id = ?",
+                (mode, dataset_id),
+            )
+
+    def update_dataset_ingestion_meta(self, dataset_id: str, meta_json: str) -> None:
+        """Persist serialized ingestion & complexity metadata for a dataset."""
+        with self._get_connection() as conn:
+            conn.execute(
+                "UPDATE datasets SET ingestion_meta = ? WHERE id = ?",
+                (meta_json, dataset_id),
+            )
+
     def check_physical_headroom(self, working_file_size: int) -> bool:
         """Verify physical filesystem free space exceeds required safety buffer.
         

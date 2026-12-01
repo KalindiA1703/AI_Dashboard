@@ -7,10 +7,18 @@ import { DashboardConfigView } from "./components/DashboardConfigView";
 import type { ConfigStep } from "./components/DashboardConfigView";
 import { DashboardView } from "./components/DashboardView";
 import { RecentProjectsView } from "./components/RecentProjectsView";
+import { LandingPage } from "./components/LandingPage";
+import { LoginPage } from "./components/LoginPage";
 import type { InspectionResponse, DashboardTheme, DashboardConfigState, SavedProject } from "./types";
 import { API_BASE_URL } from "./config/api";
 
 export function App() {
+  const [isAuthenticated, setIsAuthenticated] = useState<boolean>(
+    () => localStorage.getItem("analytics_v4_auth") === "true"
+  );
+  const [publicView, setPublicView] = useState<"landing" | "login">("landing");
+  const [selectedPlan, setSelectedPlan] = useState<string | null>(null);
+
   const [inspectionData, setInspectionData] = useState<InspectionResponse | null>(null);
   const [appStage, setAppStage] = useState<
     "upload" | "inspection" | "theme_selection" | "dashboard_config" | "dashboard_runtime"
@@ -222,6 +230,37 @@ export function App() {
     handleSaveDraft(false, "dashboard_config", undefined, { theme, config: updatedConfig });
   };
 
+  const handleSignOut = () => {
+    localStorage.removeItem("analytics_v4_auth");
+    setIsAuthenticated(false);
+    setPublicView("landing");
+    setIsPresentationMode(false);
+  };
+
+  if (!isAuthenticated) {
+    if (publicView === "login") {
+      return (
+        <LoginPage
+          selectedPlan={selectedPlan}
+          onBackToLanding={() => setPublicView("landing")}
+          onLoginSuccess={() => {
+            localStorage.setItem("analytics_v4_auth", "true");
+            setIsAuthenticated(true);
+            setAppStage("upload");
+          }}
+        />
+      );
+    }
+    return (
+      <LandingPage
+        onGoToLogin={(plan) => {
+          setSelectedPlan(plan || null);
+          setPublicView("login");
+        }}
+      />
+    );
+  }
+
   return (
     <>
       {!(appStage === "dashboard_runtime" && isPresentationMode) && (
@@ -234,6 +273,7 @@ export function App() {
           onSaveDraft={inspectionData ? () => handleSaveDraft(true) : undefined}
           savingDraft={savingDraft}
           lastSavedTime={lastSavedTime}
+          onSignOut={handleSignOut}
         />
       )}
 

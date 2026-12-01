@@ -74,6 +74,15 @@ export interface OperationHistoryItem {
   expected_after_hash: string | null;
 }
 
+export interface ComplexityProfile {
+  recommended_mode: "standard" | "advanced";
+  active_mode: "standard" | "advanced";
+  mode_source?: "auto" | "manual";
+  score: number;
+  reasons: string[];
+  signals?: Record<string, any>;
+}
+
 export interface InspectionResponse {
   dataset_id: string;
   dataset_name: string;
@@ -93,6 +102,11 @@ export interface InspectionResponse {
   operation_summary?: string;
   affected_row_count?: number;
   undo_info?: Record<string, any>;
+  analysis_mode?: "standard" | "advanced";
+  complexity_profile?: ComplexityProfile;
+  available_sheets?: string[];
+  selected_sheet?: string | null;
+  ingestion_meta?: Record<string, any>;
 }
 
 export interface QualityProfileResponse {
@@ -170,7 +184,7 @@ export interface KpiSlotConfig {
   interpretation?: string;
   recommended_formula?: string;
   chosen_formula?: string;
-  formula_structure?: "simple_aggregation" | "ratio_percentage";
+  formula_structure?: "simple_aggregation" | "ratio_percentage" | string;
   operand_1?: KpiOperandConfig;
   operand_2?: KpiOperandConfig | null;
   multiplier?: number;

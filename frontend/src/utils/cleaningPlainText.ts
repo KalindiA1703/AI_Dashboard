@@ -104,14 +104,33 @@ export function formatActionLabel(act: CleaningAction): string {
   }
   if (act.action === "convert_type") {
     const col = act.params?.column;
+    const tType = act.params?.target_type;
+    if (tType === "datetime") {
+      if (label.includes("Day-First")) return col ? `Standardize '${col}' dates (DD/MM/YYYY)` : label;
+      if (label.includes("Month-First")) return col ? `Standardize '${col}' dates (MM/DD/YYYY)` : label;
+      return col ? `Standardize '${col}' to dates` : label;
+    }
+    if (act.params?.on_error === "drop") {
+      return col ? `Convert '${col}' to numbers & drop invalid rows` : label;
+    }
     return col ? `Convert '${col}' to numbers` : label;
   }
   if (act.action === "trim_whitespace") {
     const col = act.params?.column;
+    if (act.params?.strip_control_chars || act.params?.collapse_internal) {
+      return col ? `Clean hidden chars & extra spaces in '${col}'` : label;
+    }
     return col ? `Remove extra spaces in '${col}'` : label;
+  }
+  if (act.action === "nullify_out_of_bounds_dates") {
+    const col = act.params?.column;
+    return col ? `Clear implausible dates in '${col}'` : label;
   }
   if (act.action === "standardize_text") {
     const col = act.params?.column;
+    if (act.params?.mapping) {
+      return label || (col ? `Standardize categories in '${col}'` : label);
+    }
     return col ? `Match capitalization in '${col}'` : label;
   }
   if (act.action === "filter_negative") {
@@ -146,6 +165,12 @@ export function formatShortActionSummary(act: CleaningAction, affectedCount: num
     return `Combines mixed-case entries in ${countText} cell${affectedCount === 1 ? "" : "s"} (e.g., "north" → "North").`;
   }
   if (act.action === "convert_type") {
+    if (act.params?.target_type === "datetime") {
+      return `Standardizes ${countText} date/period values into uniform ISO dates.`;
+    }
+    if (act.params?.on_error === "drop") {
+      return `Converts valid values to numbers and removes rows with unparseable text.`;
+    }
     return `Converts ${countText} formatted values into usable numbers for charts & totals.`;
   }
   if (act.action === "replace_placeholders") {
@@ -173,6 +198,16 @@ export function formatShortProblemSummary(issue: QualityIssue): string {
       return `Column '${col}' contains ${count} spreadsheet formula error${issue.affected_count === 1 ? "" : "s"} (like #REF! or #DIV/0!).`;
     case "data_type_inconsistency":
       return `Column '${col}' has ${count} number${issue.affected_count === 1 ? "" : "s"} stored as text, so they can't be summed or averaged yet.`;
+    case "date_standardization":
+      return `Column '${col}' has ${count} unstandardized date or fiscal period value${issue.affected_count === 1 ? "" : "s"} stored as text/serials.`;
+    case "encoding_whitespace":
+      return `Column '${col}' has ${count} cell${issue.affected_count === 1 ? "" : "s"} with hidden control characters or repeated internal spaces.`;
+    case "mixed_boolean":
+      return `Column '${col}' mixes boolean styles (like Yes, Y, true, 1), which splits counts and filters.`;
+    case "fuzzy_category_variants":
+      return `Column '${col}' has ${count} row${issue.affected_count === 1 ? "" : "s"} with near-duplicate spellings (like "U.S.A." vs "USA").`;
+    case "implausible_dates":
+      return `Column '${col}' contains ${count} date${issue.affected_count === 1 ? "" : "s"} outside plausible years (1900–2100).`;
     case "text_whitespace":
       return `Column '${col}' has ${count} value${issue.affected_count === 1 ? "" : "s"} with extra spaces that can split matching categories.`;
     case "text_inconsistency":

@@ -112,6 +112,7 @@ export const UploadZone: React.FC<UploadZoneProps> = ({ onUploadSuccess }) => {
     if (datasetName.trim()) {
       formData.append("dataset_name", datasetName.trim());
     }
+    formData.append("analysis_mode", "auto");
 
     const xhr = new XMLHttpRequest();
     xhr.open("POST", `${API_BASE_URL}/api/datasets/upload`);

@@ -17,6 +17,8 @@ import pandas as pd
 import numpy as np
 
 from app.services.metadata_profile import fuzzy_match_column, generate_metadata_profile
+from app.services.advanced_kpi_interpreter import interpret_advanced_kpi_request, detect_currency_symbol
+from app.services.advanced_parsers import parse_advanced_datetime
 
 class FormulaExecutionError(Exception):
     """Raised when an approved calculation cannot be executed safely."""
@@ -115,7 +117,11 @@ def build_plain_language_formula(
             "sum": f"Sum of '{col}'",
             "average": f"Average of '{col}'",
             "min": f"Minimum of '{col}'",
-            "max": f"Maximum of '{col}'"
+            "max": f"Maximum of '{col}'",
+            "median": f"Median of '{col}'",
+            "p90": f"90th percentile of '{col}'",
+            "p95": f"95th percentile of '{col}'",
+            "stddev": f"Std Dev of '{col}'",
         }
         base = op_labels.get(op, f"{op.title()} of '{col}'")
         if filters:
@@ -150,7 +156,23 @@ def build_plain_language_formula(
             base += f" where ({' and '.join(cond_strs)})"
         return base
 
-    if formula_structure == "ratio_percentage" or (op2_col and op2_operation):
+    if formula_structure == "margin_percentage":
+        num_str = format_op_desc(op1_col, op1_operation, op1_filters)
+        sub_str = format_op_desc(op2_col or op1_col, op2_operation or "sum", op2_filters or [])
+        return f"(({num_str} − {sub_str}) ÷ {num_str}) × 100%"
+    elif formula_structure == "roi_percentage":
+        num_str = format_op_desc(op1_col, op1_operation, op1_filters)
+        cost_str = format_op_desc(op2_col or op1_col, op2_operation or "sum", op2_filters or [])
+        return f"(({num_str} − {cost_str}) ÷ {cost_str}) × 100%"
+    elif formula_structure == "derived_difference":
+        a_str = format_op_desc(op1_col, op1_operation, op1_filters)
+        b_str = format_op_desc(op2_col or op1_col, op2_operation or "sum", op2_filters or [])
+        return f"{a_str} − {b_str}"
+    elif formula_structure == "derived_product":
+        return f"Sum of ('{op1_col}' × '{op2_col}')"
+    elif formula_structure == "period_growth":
+        return f"Period-over-Period Growth % of {format_op_desc(op1_col, op1_operation, op1_filters)} by '{op2_col}'"
+    elif formula_structure == "ratio_percentage" or (op2_col and op2_operation):
         num_str = format_op_desc(op1_col, op1_operation, op1_filters)
         denom_str = format_op_desc(op2_col or op1_col, op2_operation or "distinct_count", op2_filters or [])
         mult_str = f" × {int(multiplier) if multiplier == int(multiplier) else multiplier}%" if multiplier != 1.0 else ""
@@ -290,7 +312,8 @@ def _attach_guided_hints(proposal: Dict[str, Any], df: pd.DataFrame) -> Dict[str
 def interpret_kpi_request(
     query: str,
     df: pd.DataFrame,
-    metadata_profile: Optional[Dict[str, Any]] = None
+    metadata_profile: Optional[Dict[str, Any]] = None,
+    mode: str = "standard",
 ) -> Dict[str, Any]:
     """Inspect dataset metadata and provide strictly consultative AI recommendations for KPI configuration.
     
@@ -339,6 +362,19 @@ def interpret_kpi_request(
         {"column": m["column"], "operator": m["operator"], "value": m["value"], "logic": m.get("logic", "AND")}
         for m in detected_filter_matches
     ]
+
+    # Advanced Mode KPI Interpreter (untouched Standard Mode when mode != 'advanced')
+    if (mode or "standard").lower() == "advanced":
+        adv_proposal = interpret_advanced_kpi_request(
+            query=query,
+            df=df,
+            metadata_profile=metadata_profile,
+            primary_key_col=primary_key_col,
+            detected_filters=detected_filters,
+            grain_explanation=grain_explanation,
+        )
+        if adv_proposal is not None:
+            return adv_proposal
 
     # Base proposal template
     proposal: Dict[str, Any] = {
@@ -795,7 +831,8 @@ def interpret_kpi_request(
 
     if matched_measure:
         op = "average" if is_avg else ("min" if is_min else ("max" if is_max else "sum"))
-        unit_type = "currency" if any(k in matched_measure.lower() for k in ["salary", "sales", "revenue", "price", "cost", "amount", "bonus", "spend", "income"]) else "number"
+        unit_type = "currency" if any(k in matched_measure.lower() for k in ["salary", "sales", "revenue", "price", "cost", "amount", "bonus", "spend", "income", "profit", "margin"]) else "number"
+        currency_sym = detect_currency_symbol(cols) if (mode or "standard").lower() == "advanced" else "$"
         measure_meta = next((c for c in obs_cols if c["name"] == matched_measure), None)
         stats = measure_meta.get("stats", {}) if measure_meta else {}
 
@@ -811,7 +848,7 @@ def interpret_kpi_request(
             "formula_structure": "simple_aggregation",
             "recommended_formula": op,
             "formula_options": ["sum", "average", "min", "max"],
-            "field_mappings": {"measure_column": matched_measure},
+            "field_mappings": {"measure_column": matched_measure, "currency_symbol": currency_sym},
             "filters": detected_filters,
             "operand_1": {
                 "source_table": "active_dataset",
@@ -1000,7 +1037,136 @@ def execute_kpi_calculation(
     matched_rows: int = 0
     denominator_rows: int = len(df)
 
-    if formula_structure == "ratio_percentage":
+    def _eval_operand(target_df: pd.DataFrame, col: Optional[str], op: str) -> float:
+        if op == "distinct_count":
+            return float(target_df[col].dropna().nunique()) if col and col in target_df.columns else float(len(target_df))
+        if op == "count":
+            return float(target_df[col].dropna().count()) if col and col in target_df.columns else float(len(target_df))
+        if op in ("sum", "average", "min", "max", "median", "p90", "p95", "stddev"):
+            if not col or col not in target_df.columns:
+                return 0.0
+            s_num = pd.to_numeric(target_df[col], errors="coerce").dropna()
+            if s_num.empty:
+                return 0.0
+            if op == "sum":
+                return float(s_num.sum())
+            if op == "average":
+                return float(s_num.mean())
+            if op == "min":
+                return float(s_num.min())
+            if op == "max":
+                return float(s_num.max())
+            if op == "median":
+                return float(s_num.median())
+            if op == "p90":
+                return float(s_num.quantile(0.90))
+            if op == "p95":
+                return float(s_num.quantile(0.95))
+            if op == "stddev":
+                return float(s_num.std(ddof=1)) if len(s_num) > 1 else 0.0
+        return float(len(target_df))
+
+    if formula_structure in ("margin_percentage", "roi_percentage", "derived_difference", "derived_product"):
+        multiplier = float(formula_spec.get("multiplier", mappings.get("multiplier", 100.0 if "percentage" in formula_structure else 1.0)))
+        col1 = (op1_spec or {}).get("column", mappings.get("measure_column"))
+        op1_op = (op1_spec or {}).get("operation", "sum")
+        flts1 = (op1_spec or {}).get("filters", formula_spec.get("filters", []))
+        col2 = (op2_spec or {}).get("column", col1)
+        op2_op = (op2_spec or {}).get("operation", "sum")
+        flts2 = (op2_spec or {}).get("filters", flts1)
+
+        df1, w1 = filter_dataframe_safely(df, flts1)
+        df2, w2 = filter_dataframe_safely(df, flts2 if flts2 else flts1)
+        warnings.extend(w1 + w2)
+        matched_rows = len(df1)
+
+        if formula_structure == "derived_product":
+            if not col1 or not col2 or col1 not in df1.columns or col2 not in df1.columns:
+                raise FormulaExecutionError("Missing numeric columns for product KPI.")
+            s1 = pd.to_numeric(df1[col1], errors="coerce")
+            s2 = pd.to_numeric(df1[col2], errors="coerce")
+            raw_value = float((s1 * s2).dropna().sum())
+        else:
+            v1 = _eval_operand(df1, col1, op1_op)
+            v2 = _eval_operand(df2, col2, op2_op)
+            if formula_structure == "derived_difference":
+                raw_value = v1 - v2
+            elif formula_structure == "margin_percentage":
+                if v1 == 0:
+                    raw_value = 0.0
+                    warnings.append("Revenue denominator is zero; evaluated to 0.0%.")
+                else:
+                    raw_value = round(((v1 - v2) / abs(v1)) * multiplier, 6)
+            else:  # roi_percentage
+                if v2 == 0:
+                    raw_value = 0.0
+                    warnings.append("Investment/Spend denominator is zero; evaluated to 0.0%.")
+                else:
+                    raw_value = round(((v1 - v2) / abs(v2)) * multiplier, 6)
+
+        plain_formula = build_plain_language_formula(
+            formula_structure,
+            col1 or "",
+            op1_op,
+            flts1,
+            col2 or "",
+            op2_op,
+            flts2,
+            multiplier=multiplier,
+        )
+
+    elif formula_structure == "period_growth":
+        multiplier = float(formula_spec.get("multiplier", 100.0))
+        measure_col = (op1_spec or {}).get("column", mappings.get("measure_column"))
+        measure_op = (op1_spec or {}).get("operation", "sum")
+        flts = (op1_spec or {}).get("filters", formula_spec.get("filters", []))
+        date_col = (op2_spec or {}).get("column", mappings.get("date_column"))
+
+        filtered_df, flt_warns = filter_dataframe_safely(df, flts)
+        warnings.extend(flt_warns)
+        matched_rows = len(filtered_df)
+
+        if not measure_col or measure_col not in filtered_df.columns or not date_col or date_col not in filtered_df.columns:
+            raw_value = 0.0
+            warnings.append("Period growth requires both a numeric measure column and a date/period column.")
+        else:
+            work = filtered_df[[date_col, measure_col]].copy()
+            if not pd.api.types.is_datetime64_any_dtype(work[date_col]):
+                work["_period_dt"] = pd.to_datetime(
+                    work[date_col].apply(lambda v: parse_advanced_datetime(v, dayfirst=False)),
+                    errors="coerce",
+                )
+            else:
+                work["_period_dt"] = work[date_col]
+            work["_val"] = pd.to_numeric(work[measure_col], errors="coerce")
+            work = work.dropna(subset=["_period_dt", "_val"])
+
+            if work.empty:
+                raw_value = 0.0
+                warnings.append("No valid dated numeric rows available for growth calculation.")
+            else:
+                agg_func = "mean" if measure_op == "average" else ("median" if measure_op == "median" else "sum")
+                grouped = work.groupby("_period_dt")["_val"].agg(agg_func).sort_index()
+                if len(grouped) < 2:
+                    raw_value = 0.0
+                    warnings.append("At least 2 distinct periods are required to compute period-over-period growth.")
+                else:
+                    prev_val = float(grouped.iloc[-2])
+                    curr_val = float(grouped.iloc[-1])
+                    if prev_val == 0:
+                        raw_value = 0.0
+                        warnings.append("Previous period value is zero; evaluated growth to 0.0%.")
+                    else:
+                        raw_value = round(((curr_val - prev_val) / abs(prev_val)) * multiplier, 6)
+                        warnings.append(
+                            f"Compared {grouped.index[-2].strftime('%Y-%m-%d')} ({prev_val:,.2f}) → {grouped.index[-1].strftime('%Y-%m-%d')} ({curr_val:,.2f})."
+                        )
+
+        plain_formula = build_plain_language_formula(
+            "period_growth", measure_col or "", measure_op, flts, date_col or "", "period", []
+        )
+
+    elif formula_structure == "ratio_percentage":
         multiplier = float(formula_spec.get("multiplier", mappings.get("multiplier", 100.0)))
         
         # 1. Evaluate Numerator
@@ -1016,16 +1182,7 @@ def execute_kpi_calculation(
         filtered_num_df, num_warns = filter_dataframe_safely(df, num_filters)
         warnings.extend(num_warns)
         matched_rows = len(filtered_num_df)
-
-        if num_op == "distinct_count":
-            num_val = float(filtered_num_df[num_col].dropna().nunique()) if num_col and num_col in filtered_num_df.columns else float(len(filtered_num_df))
-        elif num_op == "count":
-            num_val = float(filtered_num_df[num_col].dropna().count()) if num_col and num_col in filtered_num_df.columns else float(len(filtered_num_df))
-        elif num_op in ["sum", "average"]:
-            s_num = pd.to_numeric(filtered_num_df[num_col], errors="coerce").dropna()
-            num_val = float(s_num.sum() if num_op == "sum" else (s_num.mean() if not s_num.empty else 0.0))
-        else:
-            num_val = float(len(filtered_num_df))
+        num_val = _eval_operand(filtered_num_df, num_col, num_op)
 
         # 2. Evaluate Denominator
         if op2_spec:
@@ -1035,16 +1192,7 @@ def execute_kpi_calculation(
             filtered_denom_df, denom_warns = filter_dataframe_safely(df, denom_filters)
             warnings.extend(denom_warns)
             denominator_rows = len(filtered_denom_df)
-            
-            if denom_op == "distinct_count":
-                denom_val = float(filtered_denom_df[denom_col].dropna().nunique()) if denom_col and denom_col in filtered_denom_df.columns else float(len(filtered_denom_df))
-            elif denom_op == "count":
-                denom_val = float(filtered_denom_df[denom_col].dropna().count()) if denom_col and denom_col in filtered_denom_df.columns else float(len(filtered_denom_df))
-            elif denom_op in ["sum", "average"]:
-                s_denom = pd.to_numeric(filtered_denom_df[denom_col], errors="coerce").dropna()
-                denom_val = float(s_denom.sum() if denom_op == "sum" else (s_denom.mean() if not s_denom.empty else 0.0))
-            else:
-                denom_val = float(len(filtered_denom_df))
+            denom_val = _eval_operand(filtered_denom_df, denom_col, denom_op)
         else:
             # Legacy denominator handling
             denom_type = mappings.get("denominator_type", "total_records")
@@ -1074,7 +1222,7 @@ def execute_kpi_calculation(
         )
 
     else:
-        # Simple Aggregation (Count, Distinct Count, Sum, Average, Min, Max)
+        # Simple Aggregation (Count, Distinct Count, Sum, Average, Min, Max, Median, P90, P95, StdDev)
         if op1_spec:
             target_col = op1_spec.get("column", mappings.get("entity_column", mappings.get("measure_column")))
             target_op = op1_spec.get("operation", formula_type)
@@ -1099,7 +1247,7 @@ def execute_kpi_calculation(
             else:
                 raw_value = float(len(filtered_df))
 
-        elif target_op in ["sum", "average", "min", "max"]:
+        elif target_op in ["sum", "average", "min", "max", "median", "p90", "p95", "stddev"]:
             if not target_col or target_col not in df.columns:
                 raise FormulaExecutionError(f"Missing required numerical measure column for '{target_op}': '{target_col}'.")
             series = pd.to_numeric(filtered_df[target_col], errors="coerce").dropna()
@@ -1107,14 +1255,7 @@ def execute_kpi_calculation(
                 raw_value = 0.0
                 warnings.append(f"No valid numeric entries found in '{target_col}' matching criteria.")
             else:
-                if target_op == "sum":
-                    raw_value = float(series.sum())
-                elif target_op == "average":
-                    raw_value = float(series.mean())
-                elif target_op == "min":
-                    raw_value = float(series.min())
-                elif target_op == "max":
-                    raw_value = float(series.max())
+                raw_value = _eval_operand(filtered_df, target_col, target_op)
 
         elif target_op == "conditional_count":
             raw_value = float(len(filtered_df))
@@ -1131,10 +1272,16 @@ def execute_kpi_calculation(
 
     # Format result string
     rounded_val = round(raw_value, precision) if precision > 0 else int(round(raw_value))
+    currency_sym = mappings.get("currency_symbol") or "$"
     if units == "currency":
-        formatted_display = f"${rounded_val:,.{precision}f}"
+        if rounded_val < 0:
+            formatted_display = f"-{currency_sym}{abs(rounded_val):,.{precision}f}"
+        else:
+            formatted_display = f"{currency_sym}{rounded_val:,.{precision}f}"
     elif units == "percentage":
         formatted_display = f"{rounded_val:.{precision}f}%"
+    elif units == "x":
+        formatted_display = f"{rounded_val:,.{precision}f}x"
     elif units in ["count", "number"]:
         formatted_display = f"{rounded_val:,}"
     else:

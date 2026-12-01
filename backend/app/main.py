@@ -4,7 +4,7 @@ Bound strictly to localhost (127.0.0.1) with CORS restricted to local frontend.
 """
 
 from contextlib import asynccontextmanager
-from typing import AsyncGenerator
+from typing import AsyncGenerator, Optional
 from fastapi import FastAPI, UploadFile, File, Form, HTTPException, status
 from fastapi.middleware.cors import CORSMiddleware
 from fastapi.responses import JSONResponse, StreamingResponse, FileResponse
@@ -64,7 +64,10 @@ def health_check():
 @app.post("/api/datasets/upload")
 async def upload_dataset(
     file: UploadFile = File(...),
-    dataset_name: str = Form(None)
+    dataset_name: str = Form(None),
+    sheet_name: str = Form(None),
+    header_row: Optional[int] = Form(None),
+    analysis_mode: str = Form("auto"),
 ):
     """Upload dataset with strict streaming limit, magic bytes check, and inspection."""
     display_name = dataset_name or file.filename or "Untitled Dataset"
@@ -105,7 +108,10 @@ async def upload_dataset(
     try:
         inspection = ingestion_service.parse_and_inspect_dataset(
             file_path=original_path,
-            dataset_name=display_name
+            dataset_name=display_name,
+            sheet_name=sheet_name,
+            header_row=header_row,
+            requested_mode=analysis_mode,
         )
         return SafeJSONResponse(status_code=status.HTTP_201_CREATED, content=sanitize_for_json(inspection))
     except ExcessDecimalPrecisionError as e:
@@ -192,8 +198,25 @@ def get_dataset_inspection_dict(dataset_id: str) -> Dict[str, Any]:
 
     sample_rows = sanitize_dataframe_records(df, limit=10)
 
-    # Generate quality issues
-    issues = profile_data_quality(df)
+    # Restore persisted analysis_mode & ingestion_meta
+    ds_keys = ds_row.keys() if hasattr(ds_row, "keys") else []
+    saved_mode = ds_row["analysis_mode"] if "analysis_mode" in ds_keys and ds_row["analysis_mode"] else "standard"
+    raw_meta = ds_row["ingestion_meta"] if "ingestion_meta" in ds_keys else None
+
+    # Generate quality issues using active mode
+    issues = profile_data_quality(df, mode=saved_mode)
+    parsed_meta: Dict[str, Any] = {}
+    if raw_meta:
+        try:
+            parsed_meta = json.loads(raw_meta)
+        except Exception:
+            parsed_meta = {}
+
+    from app.services.complexity import analyze_dataset_complexity
+    complexity_profile = parsed_meta.get("complexity_profile") or analyze_dataset_complexity(
+        df, ingestion_meta=parsed_meta, requested_mode=saved_mode
+    )
+    complexity_profile["active_mode"] = saved_mode
 
     return sanitize_for_json({
         "dataset_id": dataset_id,
@@ -218,8 +241,51 @@ def get_dataset_inspection_dict(dataset_id: str) -> Dict[str, Any]:
             }
             for i in issues
         ],
-        "sample_rows": sample_rows
+        "sample_rows": sample_rows,
+        "analysis_mode": saved_mode,
+        "complexity_profile": complexity_profile,
+        "available_sheets": parsed_meta.get("available_sheets", []),
+        "selected_sheet": parsed_meta.get("selected_sheet"),
+        "ingestion_meta": parsed_meta,
     })
+
+class DatasetModeRequest(BaseModel):
+    mode: str  # "standard" | "advanced"
+
+class DatasetReparseRequest(BaseModel):
+    sheet_name: Optional[str] = None
+    header_row: Optional[int] = None
+    analysis_mode: str = "auto"
+
+@app.post("/api/datasets/{dataset_id}/mode")
+def set_dataset_analysis_mode(dataset_id: str, req: DatasetModeRequest):
+    """Switch active analysis mode between 'standard' and 'advanced'."""
+    mode = req.mode.strip().lower()
+    if mode not in ("standard", "advanced"):
+        raise HTTPException(status_code=400, detail="Mode must be 'standard' or 'advanced'.")
+    storage = StorageEngine()
+    with storage._get_connection() as conn:
+        cur = conn.execute("SELECT id FROM datasets WHERE id = ?", (dataset_id,))
+        if not cur.fetchone():
+            raise HTTPException(status_code=404, detail="Dataset metadata not found.")
+    storage.update_dataset_mode(dataset_id, mode)
+    return SafeJSONResponse(content=get_dataset_inspection_dict(dataset_id))
+
+@app.post("/api/datasets/{dataset_id}/reparse")
+def reparse_dataset(dataset_id: str, req: DatasetReparseRequest):
+    """Re-parse original source file with a different sheet or header row."""
+    try:
+        inspection = ingestion_service.reparse_existing_dataset(
+            dataset_id=dataset_id,
+            sheet_name=req.sheet_name,
+            header_row=req.header_row,
+            requested_mode=req.analysis_mode,
+        )
+        return SafeJSONResponse(content=sanitize_for_json(inspection))
+    except DataFormatError as e:
+        raise HTTPException(status_code=400, detail=str(e))
+    except IngestionLimitExceededError as e:
+        raise HTTPException(status_code=413, detail=str(e))
 
 @app.get("/api/datasets/{dataset_id}")
 def get_dataset(dataset_id: str):
@@ -227,15 +293,43 @@ def get_dataset(dataset_id: str):
     return SafeJSONResponse(content=get_dataset_inspection_dict(dataset_id))
 
 @app.get("/api/datasets/{dataset_id}/profile")
-def get_dataset_quality_profile(dataset_id: str, key_column: Optional[str] = None):
+def get_dataset_quality_profile(
+    dataset_id: str,
+    key_column: Optional[str] = None,
+    mode: Optional[str] = None,
+):
     """Compute and return data quality issues, checks performed, and actionable recommendations."""
     working_file = settings.DATA_PATH / f"working_{dataset_id}.parquet"
     if not working_file.exists():
         raise HTTPException(status_code=404, detail="Dataset working file not found.")
 
+    active_mode = mode
+    if not active_mode:
+        storage = StorageEngine()
+        with storage._get_connection() as conn:
+            cur = conn.execute("SELECT analysis_mode FROM datasets WHERE id = ?", (dataset_id,))
+            row = cur.fetchone()
+            if row and "analysis_mode" in row.keys() and row["analysis_mode"]:
+                active_mode = row["analysis_mode"]
+            else:
+                active_mode = "standard"
+
     df = pd.read_parquet(working_file)
-    report = get_profiling_report(df, key_column=key_column)
-    return {"dataset_id": dataset_id, **report}
+    report = get_profiling_report(df, key_column=key_column, mode=active_mode)
+    return {"dataset_id": dataset_id, "analysis_mode": active_mode, **report}
+
+@app.get("/api/datasets/{dataset_id}/transform-suggestions")
+def get_dataset_transform_suggestions(dataset_id: str):
+    """Return concise, dataset-aware structural transformation suggestions with Before/After examples."""
+    working_file = settings.DATA_PATH / f"working_{dataset_id}.parquet"
+    if not working_file.exists():
+        raise HTTPException(status_code=404, detail="Dataset working file not found.")
+
+    from app.services.transform_suggestions import generate_transform_suggestions
+
+    df = pd.read_parquet(working_file)
+    suggestions = generate_transform_suggestions(df)
+    return SafeJSONResponse(content={"dataset_id": dataset_id, "suggestions": suggestions})
 
 @app.post("/api/datasets/{dataset_id}/clean/preview")
 def preview_cleaning_operation(dataset_id: str, req: CleaningPreviewRequest):
@@ -507,12 +601,21 @@ def get_metadata_profile_endpoint(dataset_id: str):
 
 @app.post("/api/datasets/{dataset_id}/kpis/interpret")
 def interpret_kpi_endpoint(dataset_id: str, req: KpiInterpretRequest):
-    """Interpret natural language KPI request with spelling tolerance and grain checks."""
+    """Interpret natural language KPI request with spelling tolerance, grain checks, and mode awareness."""
     working_file = settings.DATA_PATH / f"working_{dataset_id}.parquet"
     if not working_file.exists():
         raise HTTPException(status_code=404, detail="Dataset working file not found.")
+
+    active_mode = "standard"
+    storage = StorageEngine()
+    with storage._get_connection() as conn:
+        cur = conn.execute("SELECT analysis_mode FROM datasets WHERE id = ?", (dataset_id,))
+        row = cur.fetchone()
+        if row and "analysis_mode" in row.keys() and row["analysis_mode"]:
+            active_mode = row["analysis_mode"]
+
     df = pd.read_parquet(working_file)
-    proposal = interpret_kpi_request(req.query, df)
+    proposal = interpret_kpi_request(req.query, df, mode=active_mode)
     return proposal
 
 @app.post("/api/datasets/{dataset_id}/kpis/calculate")

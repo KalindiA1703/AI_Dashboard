@@ -4,6 +4,7 @@ interface HeaderProps {
   onSaveDraft?: () => void;
   savingDraft?: boolean;
   lastSavedTime?: string | null;
+  onSignOut?: () => void;
 }
 
 export const Header: React.FC<HeaderProps> = ({
@@ -12,6 +13,7 @@ export const Header: React.FC<HeaderProps> = ({
   onSaveDraft,
   savingDraft,
   lastSavedTime,
+  onSignOut,
 }) => {
   return (
     <header className="app-header">
@@ -106,6 +108,22 @@ export const Header: React.FC<HeaderProps> = ({
             <span className="badge-pulse-dot" />
             Air-Gapped • Localhost
           </span>
+
+          {onSignOut && (
+            <button
+              type="button"
+              onClick={onSignOut}
+              className="btn btn-secondary"
+              style={{
+                fontSize: "0.78rem",
+                padding: "0.35rem 0.7rem",
+                cursor: "pointer",
+              }}
+              title="Sign out and return to Home Page"
+            >
+              Sign Out
+            </button>
+          )}
         </div>
       </div>
     </header>

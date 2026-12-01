@@ -101,7 +101,12 @@ def execute_dashboard_cross_filter(
 
         # Sanitize units: if it's a headcount/count metric, it must NEVER be percentage
         is_count_metric = any(w in kpi_name for w in ["employee", "headcount", "count", "active", "total", "women", "men"])
-        is_rate_metric = any(w in kpi_name for w in ["rate", "ratio", "percentage", "churn", "%"]) or formula in ["rate_frequency", "ratio_percentage"]
+        is_rate_metric = (
+            units == "percentage"
+            and kpi.get("formula_structure") not in ("roi_percentage", "period_growth")
+        ) or (
+            any(w in kpi_name for w in ["attrition", "churn", "turnover"]) and units == "percentage"
+        )
         if is_count_metric and not is_rate_metric and units == "percentage":
             units = "Employees" if "employee" in kpi_name else "count"
             precision = 0

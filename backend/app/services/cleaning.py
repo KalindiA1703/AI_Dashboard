@@ -14,11 +14,32 @@ import re
 import pandas as pd
 import numpy as np
 
+from app.services.advanced_parsers import (
+    parse_advanced_numeric,
+    looks_like_advanced_numeric,
+    parse_advanced_datetime,
+    detect_date_column_profile,
+)
+from app.services.deep_profiling import (
+    CONTROL_OR_NBSP_RE,
+    MULTI_SPACE_RE,
+    is_region_code_column,
+    run_advanced_quality_checks,
+)
+from app.services.transformations import (
+    TransformationValidationError,
+    execute_structural_transformation,
+)
+
 class CleaningValidationError(Exception):
     """Raised when a cleaning operation or parameter fails validation."""
     pass
 
-def profile_data_quality(df: pd.DataFrame, key_column: Optional[str] = None) -> List[Dict[str, Any]]:
+def profile_data_quality(
+    df: pd.DataFrame,
+    key_column: Optional[str] = None,
+    mode: str = "standard",
+) -> List[Dict[str, Any]]:
     """Detect and report comprehensive data quality issues with explainable rules, examples, and recommendations."""
     issues: List[Dict[str, Any]] = []
     total_rows = len(df)
@@ -228,8 +249,13 @@ def profile_data_quality(df: pd.DataFrame, key_column: Optional[str] = None) -> 
     sentinel_patterns = ["n/a", "na", "null", "none", "-", "--", "unknown", "tbd", "undefined", "9999", "999"]
     for col in df.columns:
         if df[col].dtype == object:
+            col_patterns = (
+                [p for p in sentinel_patterns if p != "na"]
+                if is_region_code_column(df[col])
+                else sentinel_patterns
+            )
             str_series = df[col].dropna().astype(str).str.strip().str.lower()
-            sentinel_mask = str_series.isin(sentinel_patterns)
+            sentinel_mask = str_series.isin(col_patterns)
             sentinel_count = int(sentinel_mask.sum())
             if sentinel_count > 0:
                 samples = df[col].dropna()[sentinel_mask].head(3).tolist()
@@ -297,15 +323,65 @@ def profile_data_quality(df: pd.DataFrame, key_column: Optional[str] = None) -> 
 
     # 6. Numbers Stored as Text / Formatted Currency (Confirmed issue)
     currency_regex = re.compile(r"^[\$€£¥]?\s*-?\d{1,3}(,\d{3})*(\.\d+)?%?$")
+    is_advanced = (mode or "standard").lower() == "advanced"
     for col in df.columns:
-        if df[col].dtype == object:
+        col_low = col.lower()
+        if any(col_low.endswith(sfx) for sfx in ("id", "_id", "code", "key", "number", "num")):
+            continue
+        if df[col].dtype == object or str(df[col].dtype) == "string":
             non_null_vals = df[col].dropna().astype(str).str.strip()
+            non_null_vals = non_null_vals[non_null_vals != ""]
             if not non_null_vals.empty and len(non_null_vals) >= 3:
-                currency_matches = non_null_vals.apply(lambda x: bool(currency_regex.match(x)))
+                # Skip columns containing >15 digit pure numbers (high-precision IDs preserved as text)
+                if non_null_vals.head(20).apply(lambda v: v.isdigit() and len(v.lstrip("0")) > 15).any():
+                    continue
+                if is_advanced:
+                    currency_matches = non_null_vals.apply(looks_like_advanced_numeric)
+                    threshold_ratio = 0.6
+                else:
+                    currency_matches = non_null_vals.apply(lambda x: bool(currency_regex.match(x)))
+                    threshold_ratio = 0.8
+
                 match_count = int(currency_matches.sum())
-                # If >= 80% of non-null cells are formatted numbers/currency
-                if match_count >= int(len(non_null_vals) * 0.8) and match_count > 0:
+                unparseable_count = int(len(non_null_vals) - match_count)
+                if match_count >= int(len(non_null_vals) * threshold_ratio) and match_count > 0:
                     samples = non_null_vals[currency_matches].head(3).tolist()
+                    actions: List[Dict[str, Any]] = []
+                    if is_advanced and unparseable_count > 0:
+                        actions.append({
+                            "action": "convert_type",
+                            "label": f"Sanitize & Convert '{col}' to Numeric (Nullify {unparseable_count} Invalid)",
+                            "params": {"column": col, "target_type": "numeric", "on_error": "coerce"},
+                            "is_destructive": False,
+                            "impact_explanation": (
+                                f"Parses currency, Indian/European commas, accounting negatives, and unit suffixes "
+                                f"(K/M/B/L/Cr); sets {unparseable_count} unparseable text value(s) to null."
+                            ),
+                        })
+                        actions.append({
+                            "action": "convert_type",
+                            "label": f"Convert '{col}' & Drop {unparseable_count} Unparseable Rows",
+                            "params": {"column": col, "target_type": "numeric", "on_error": "drop"},
+                            "is_destructive": True,
+                            "impact_explanation": f"Parses {match_count} numeric entries and drops {unparseable_count} unparseable rows.",
+                        })
+                    else:
+                        actions.append({
+                            "action": "convert_type",
+                            "label": f"Sanitize & Convert '{col}' to Numeric",
+                            "params": {"column": col, "target_type": "numeric", "on_error": "coerce" if is_advanced else "raise"},
+                            "is_destructive": False,
+                            "impact_explanation": (
+                                f"Strips currency symbols, commas, accounting brackets, and unit suffixes, parsing {match_count} cells to numeric."
+                            ),
+                        })
+                    actions.append({
+                        "action": "keep_as_is",
+                        "label": "Retain as Text",
+                        "params": {},
+                        "is_destructive": False,
+                        "impact_explanation": "Leaves column representation as string.",
+                    })
                     issues.append({
                         "id": f"issue_number_as_text_{col}",
                         "category": "data_type_inconsistency",
@@ -313,27 +389,17 @@ def profile_data_quality(df: pd.DataFrame, key_column: Optional[str] = None) -> 
                         "severity": "confirmed_issue",
                         "affected_column": col,
                         "affected_count": match_count,
-                        "detection_rule": "Values matching formatted numeric/currency regex in text/object column.",
-                        "limitations": "Strips standard currency symbols and commas. Mixed currencies are not converted to single base.",
-                        "description": f"Column '{col}' contains {match_count} numeric values formatted as text (currency/commas).",
+                        "detection_rule": (
+                            "Values matching extended currency, Indian/European comma, accounting, or unit-suffix formats."
+                            if is_advanced
+                            else "Values matching formatted numeric/currency regex in text/object column."
+                        ),
+                        "limitations": "Mixed currency FX conversion is not performed automatically; numeric values are extracted in source units.",
+                        "description": f"Column '{col}' contains {match_count} numeric values formatted as text"
+                        + (f" ({unparseable_count} unparseable entries)." if unparseable_count > 0 else "."),
                         "why_it_matters": "Numeric data stored as text cannot be summed, averaged, or plotted on continuous axes.",
                         "examples": samples,
-                        "recommended_actions": [
-                            {
-                                "action": "convert_type",
-                                "label": f"Sanitize & Convert '{col}' to Numeric",
-                                "params": {"column": col, "target_type": "numeric"},
-                                "is_destructive": False,
-                                "impact_explanation": f"Strips currency symbols ($/€/£) and commas, parsing {match_count} cells to numeric float/int."
-                            },
-                            {
-                                "action": "keep_as_is",
-                                "label": "Retain as Text",
-                                "params": {},
-                                "is_destructive": False,
-                                "impact_explanation": "Leaves column representation as string."
-                            }
-                        ]
+                        "recommended_actions": actions,
                     })
 
     # 7. Leading/Trailing Whitespace in Text (Potential anomaly)
@@ -480,6 +546,31 @@ def profile_data_quality(df: pd.DataFrame, key_column: Optional[str] = None) -> 
                 outlier_count = len(outliers)
                 if outlier_count > 0:
                     samples = outliers.head(3).tolist()
+                    outlier_actions = []
+                    if is_advanced:
+                        outlier_actions.extend([
+                            {
+                                "action": "winsorize_outliers",
+                                "label": f"Cap Extreme Outliers in '{col}' (Winsorize 3x IQR)",
+                                "params": {"column": col, "method": "iqr", "iqr_factor": 3.0},
+                                "is_destructive": False,
+                                "impact_explanation": f"Clamps {outlier_count} extreme value(s) to [{lower_bound:.1f}, {upper_bound:.1f}] without deleting rows.",
+                            },
+                            {
+                                "action": "remove_outliers",
+                                "label": f"Remove {outlier_count} Extreme Outlier Rows in '{col}'",
+                                "params": {"column": col, "iqr_factor": 3.0},
+                                "is_destructive": True,
+                                "impact_explanation": f"Deletes {outlier_count} extreme outlier row(s) outside 3x IQR bounds.",
+                            },
+                        ])
+                    outlier_actions.append({
+                        "action": "keep_as_is",
+                        "label": "Retain Outliers (Confirm Legitimate Values)",
+                        "params": {},
+                        "is_destructive": False,
+                        "impact_explanation": "Preserves extreme values without modification."
+                    })
                     issues.append({
                         "id": f"issue_outliers_{col}",
                         "category": "numeric_outliers",
@@ -492,15 +583,7 @@ def profile_data_quality(df: pd.DataFrame, key_column: Optional[str] = None) -> 
                         "description": f"Found {outlier_count} extreme numeric outliers in column '{col}'.",
                         "why_it_matters": "Extreme outliers heavily skew averages and standard deviations. Inspect to confirm legitimacy.",
                         "examples": [f"{s}" for s in samples],
-                        "recommended_actions": [
-                            {
-                                "action": "keep_as_is",
-                                "label": "Retain Outliers (Confirm Legitimate Values)",
-                                "params": {},
-                                "is_destructive": False,
-                                "impact_explanation": "Preserves extreme values without modification."
-                            }
-                        ]
+                        "recommended_actions": outlier_actions,
                     })
 
     # 11. Cross-Column Date Logic Contradiction (Confirmed issue)
@@ -549,11 +632,70 @@ def profile_data_quality(df: pd.DataFrame, key_column: Optional[str] = None) -> 
                     except Exception:
                         pass
 
+    # 12. Advanced Mode: Unstandardized Dates, Excel Serials & Fiscal Periods
+    if (mode or "standard").lower() == "advanced":
+        for col in df.columns:
+            date_info = detect_date_column_profile(df[col], col)
+            if not date_info:
+                continue
+            date_actions: List[Dict[str, Any]] = []
+            if date_info["has_ambiguous_slash"]:
+                date_actions.append({
+                    "action": "convert_type",
+                    "label": f"Standardize '{col}' Dates (Day-First DD/MM/YYYY)",
+                    "params": {"column": col, "target_type": "datetime", "dayfirst": True, "on_error": "coerce"},
+                    "is_destructive": False,
+                    "impact_explanation": f"Parses {date_info['matched_count']} entries using DD/MM/YYYY priority into standard datetime.",
+                })
+                date_actions.append({
+                    "action": "convert_type",
+                    "label": f"Standardize '{col}' Dates (Month-First MM/DD/YYYY)",
+                    "params": {"column": col, "target_type": "datetime", "dayfirst": False, "on_error": "coerce"},
+                    "is_destructive": False,
+                    "impact_explanation": f"Parses {date_info['matched_count']} entries using MM/DD/YYYY priority into standard datetime.",
+                })
+            else:
+                label = (
+                    f"Standardize '{col}' Fiscal Periods to Period Start Date"
+                    if date_info["has_fiscal"]
+                    else f"Standardize '{col}' to Datetime"
+                )
+                date_actions.append({
+                    "action": "convert_type",
+                    "label": label,
+                    "params": {"column": col, "target_type": "datetime", "dayfirst": False, "on_error": "coerce"},
+                    "is_destructive": False,
+                    "impact_explanation": f"Parses {date_info['matched_count']} date/period entries into uniform datetime format.",
+                })
+            date_actions.append({
+                "action": "keep_as_is",
+                "label": "Retain As-Is",
+                "params": {},
+                "is_destructive": False,
+                "impact_explanation": "Leaves column formatting unchanged.",
+            })
+            issues.append({
+                "id": f"issue_unparsed_date_{col}",
+                "category": "date_standardization",
+                "title": f"Unstandardized Date / Period Format in '{col}'",
+                "severity": "confirmed_issue",
+                "affected_column": col,
+                "affected_count": date_info["matched_count"],
+                "detection_rule": "Non-datetime column matching date strings, Excel serial numbers, or fiscal periods (Q1/FY/M).",
+                "limitations": "Ambiguous DD/MM vs MM/DD dates require selecting the regional order.",
+                "description": f"Column '{col}' contains {date_info['matched_count']} unstandardized date or fiscal period values.",
+                "why_it_matters": "Text dates and mixed formats prevent chronological sorting, time-series charts, and date slicing.",
+                "examples": date_info["samples"],
+                "recommended_actions": date_actions,
+            })
+
+        issues.extend(run_advanced_quality_checks(df))
+
     return issues
 
-def get_profiling_report(df: pd.DataFrame, key_column: Optional[str] = None) -> Dict[str, Any]:
+def get_profiling_report(df: pd.DataFrame, key_column: Optional[str] = None, mode: str = "standard") -> Dict[str, Any]:
     """Return comprehensive data quality report including issues, checks performed, and limitations."""
-    issues = profile_data_quality(df, key_column=key_column)
+    issues = profile_data_quality(df, key_column=key_column, mode=mode)
 
     candidate_key_columns = [
         c for c in df.columns
@@ -722,15 +864,43 @@ def execute_cleaning_action(
 
     elif action == "trim_whitespace":
         col = params.get("column")
+        collapse_internal = bool(params.get("collapse_internal", False))
+        strip_control_chars = bool(params.get("strip_control_chars", False))
         if not col or col not in df.columns:
             raise CleaningValidationError(f"Column '{col}' not found.")
 
         new_df = df.copy()
-        str_series = new_df[col].dropna().astype(str)
-        affected = int((str_series.str.strip() != str_series).sum())
 
-        new_df[col] = new_df[col].apply(lambda x: x.strip() if isinstance(x, str) else x)
-        summary = f"Trimmed whitespace on {affected} cells in column '{col}'."
+        def _clean_text(val: Any) -> Any:
+            if not isinstance(val, str):
+                return val
+            cleaned = val
+            if strip_control_chars:
+                cleaned = CONTROL_OR_NBSP_RE.sub(" ", cleaned)
+            cleaned = cleaned.strip()
+            if collapse_internal:
+                cleaned = MULTI_SPACE_RE.sub(" ", cleaned)
+            return cleaned
+
+        cleaned_col = new_df[col].apply(_clean_text)
+        affected = int((cleaned_col.astype(str) != new_df[col].astype(str)).sum())
+        new_df[col] = cleaned_col
+        summary = f"Cleaned whitespace/formatting on {affected} cells in column '{col}'."
+        return new_df, affected, summary
+
+    elif action == "nullify_out_of_bounds_dates":
+        col = params.get("column")
+        min_year = int(params.get("min_year", 1900))
+        max_year = int(params.get("max_year", 2100))
+        if not col or col not in df.columns:
+            raise CleaningValidationError(f"Column '{col}' not found.")
+
+        new_df = df.copy()
+        dt_series = pd.to_datetime(new_df[col], errors="coerce")
+        oob_mask = dt_series.notna() & ((dt_series.dt.year < min_year) | (dt_series.dt.year > max_year))
+        affected = int(oob_mask.sum())
+        new_df.loc[oob_mask, col] = pd.NaT
+        summary = f"Set {affected} out-of-range date(s) outside {min_year}–{max_year} in '{col}' to null."
         return new_df, affected, summary
 
     elif action == "standardize_text":
@@ -743,9 +913,16 @@ def execute_cleaning_action(
 
         new_df = df.copy()
         if mapping and isinstance(mapping, dict):
-            new_df[col] = new_df[col].replace(mapping)
-            affected = len(df)
-            summary = f"Applied custom standardization mapping to '{col}'."
+            def _map_val(v: Any) -> Any:
+                if isinstance(v, str):
+                    stripped = v.strip()
+                    return mapping.get(v, mapping.get(stripped, v))
+                return mapping.get(v, v)
+
+            mapped = new_df[col].apply(_map_val)
+            affected = int((mapped.astype(str) != new_df[col].astype(str)).sum())
+            new_df[col] = mapped
+            summary = f"Applied category/boolean standardization to {affected} cell(s) in '{col}'."
         elif casing == "title":
             new_df[col] = new_df[col].apply(lambda x: x.strip().title() if isinstance(x, str) else x)
             affected = len(df)
@@ -778,28 +955,100 @@ def execute_cleaning_action(
     elif action == "convert_type":
         col = params.get("column")
         target_type = params.get("target_type")
+        on_error = params.get("on_error", "raise")
+        dayfirst = bool(params.get("dayfirst", False))
         if not col or col not in df.columns:
             raise CleaningValidationError(f"Column '{col}' not found.")
 
         new_df = df.copy()
         try:
             if target_type == "numeric":
-                if new_df[col].dtype == object:
-                    clean_series = new_df[col].astype(str).str.replace(r"[\$,€,£,¥]", "", regex=True).str.replace(",", "", regex=False).str.replace("%", "", regex=False).str.strip()
-                    new_df[col] = pd.to_numeric(clean_series, errors="raise")
-                else:
+                if pd.api.types.is_numeric_dtype(new_df[col]):
                     new_df[col] = pd.to_numeric(new_df[col], errors="raise")
+                    return new_df, len(new_df), f"Verified numeric column '{col}'."
+
+                raw_series = new_df[col]
+                orig_non_null = raw_series.notna() & (raw_series.astype(str).str.strip() != "")
+                parsed_vals = raw_series.apply(parse_advanced_numeric)
+                parsed_series = pd.Series(parsed_vals, index=new_df.index, dtype="float64")
+                failed_mask = orig_non_null & parsed_series.isna()
+                failed_count = int(failed_mask.sum())
+
+                if failed_count > 0:
+                    if on_error == "raise":
+                        bad_samples = raw_series[failed_mask].head(3).tolist()
+                        raise CleaningValidationError(
+                            f"Type conversion failed for column '{col}': {failed_count} unparseable value(s) such as {bad_samples}"
+                        )
+                    elif on_error == "drop":
+                        new_df[col] = parsed_series
+                        new_df = new_df[~failed_mask].copy()
+                        summary = f"Converted '{col}' to numeric and dropped {failed_count} unparseable row(s)."
+                        return new_df, len(new_df), summary
+                    else:  # coerce
+                        new_df[col] = parsed_series
+                        summary = f"Converted '{col}' to numeric ({int(orig_non_null.sum()) - failed_count} parsed, {failed_count} invalid set to null)."
+                        return new_df, int(orig_non_null.sum()), summary
+                else:
+                    new_df[col] = parsed_series
+                    summary = f"Converted column '{col}' to numeric ({int(orig_non_null.sum())} values parsed)."
+                    return new_df, len(new_df), summary
+
             elif target_type == "datetime":
-                new_df[col] = pd.to_datetime(new_df[col], errors="raise")
+                raw_series = new_df[col]
+                orig_non_null = raw_series.notna() & (raw_series.astype(str).str.strip() != "")
+                parsed_series = pd.to_datetime(
+                    raw_series.apply(lambda v: parse_advanced_datetime(v, dayfirst=dayfirst)),
+                    errors="coerce",
+                )
+                failed_mask = orig_non_null & parsed_series.isna()
+                failed_count = int(failed_mask.sum())
+
+                if failed_count > 0:
+                    if on_error == "raise":
+                        bad_samples = raw_series[failed_mask].head(3).tolist()
+                        raise CleaningValidationError(
+                            f"Datetime conversion failed for column '{col}': {failed_count} unparseable value(s) such as {bad_samples}"
+                        )
+                    elif on_error == "drop":
+                        new_df[col] = parsed_series
+                        new_df = new_df[~failed_mask].copy()
+                        summary = f"Converted '{col}' to datetime and dropped {failed_count} unparseable row(s)."
+                        return new_df, len(new_df), summary
+                    else:  # coerce
+                        new_df[col] = parsed_series
+                        summary = f"Standardized '{col}' to datetime ({int(orig_non_null.sum()) - failed_count} parsed, {failed_count} invalid set to null)."
+                        return new_df, int(orig_non_null.sum()), summary
+                else:
+                    new_df[col] = parsed_series
+                    summary = f"Standardized column '{col}' to datetime ({int(orig_non_null.sum())} values parsed)."
+                    return new_df, len(new_df), summary
+
             elif target_type == "string":
                 new_df[col] = new_df[col].astype(str)
+                summary = f"Converted column '{col}' to string."
+                return new_df, len(new_df), summary
             else:
                 raise CleaningValidationError(f"Unsupported target type '{target_type}'.")
+        except CleaningValidationError:
+            raise
         except Exception as e:
             raise CleaningValidationError(f"Type conversion failed for column '{col}': {e}")
 
-        summary = f"Converted column '{col}' to {target_type}."
-        return new_df, len(new_df), summary
+    elif action in (
+        "rename_column",
+        "drop_columns",
+        "split_column",
+        "merge_columns",
+        "unpivot_melt",
+        "winsorize_outliers",
+        "remove_outliers",
+        "derive_column",
+    ):
+        try:
+            return execute_structural_transformation(df, action, params)
+        except TransformationValidationError as e:
+            raise CleaningValidationError(str(e))
 
     else:
         raise CleaningValidationError(f"Unknown cleaning action '{action}'.")

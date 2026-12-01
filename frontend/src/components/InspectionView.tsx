@@ -9,6 +9,7 @@ import type {
   QualityProfileResponse
 } from "../types";
 import { API_BASE_URL } from "../config/api";
+import { TransformLabPanel } from "./TransformLabPanel";
 import {
   formatActionLabel,
   formatCompactExample,
@@ -78,8 +79,16 @@ export const InspectionView: React.FC<InspectionViewProps> = ({
   const [historyItems, setHistoryItems] = useState<OperationHistoryItem[]>([]);
   const [isLoadingHistory, setIsLoadingHistory] = useState(false);
   const [copiedFingerprint, setCopiedFingerprint] = useState(false);
+  const [isSwitchingMode, setIsSwitchingMode] = useState(false);
+  const [isReparsing, setIsReparsing] = useState(false);
+  const [showTransformLab, setShowTransformLab] = useState(false);
+  const [isApplyingTransform, setIsApplyingTransform] = useState(false);
 
   const stateIndex = inspection.state_index ?? 0;
+  const activeMode = inspection.analysis_mode || inspection.complexity_profile?.active_mode || "standard";
+  const complexityProfile = inspection.complexity_profile;
+  const availableSheets = inspection.available_sheets || [];
+  const selectedSheet = inspection.selected_sheet || availableSheets[0] || "";
 
   // Derived issue lists: focus strictly on actionable issues
   const actionableIssues = useMemo(
@@ -520,6 +529,96 @@ export const InspectionView: React.FC<InspectionViewProps> = ({
     }
   };
 
+  const handleToggleAnalysisMode = async (nextMode: "standard" | "advanced") => {
+    setIsSwitchingMode(true);
+    setActionError(null);
+    try {
+      const resp = await fetch(`${API_BASE_URL}/api/datasets/${inspection.dataset_id}/mode`, {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ mode: nextMode }),
+      });
+      if (resp.ok) {
+        const updated: InspectionResponse = await resp.json();
+        if (nextMode === "standard") {
+          setShowTransformLab(false);
+        }
+        onUpdateInspection(updated);
+        setActionSuccessMessage(
+          nextMode === "advanced"
+            ? "⚡ Advanced Level Mode is now ON."
+            : "Switched back to Standard Mode."
+        );
+        await fetchQualityProfileWithKey(selectedKeyColumn);
+      } else {
+        const err = await resp.json().catch(() => ({}));
+        setActionError(err.detail || "Could not switch analysis mode.");
+      }
+    } catch (err: any) {
+      setActionError(`Connection error: ${err.message}`);
+    } finally {
+      setIsSwitchingMode(false);
+    }
+  };
+
+  const handleSwitchSheet = async (sheetName: string) => {
+    if (!sheetName || sheetName === selectedSheet) return;
+    setIsReparsing(true);
+    setActionError(null);
+    setActionSuccessMessage(null);
+    try {
+      const resp = await fetch(`${API_BASE_URL}/api/datasets/${inspection.dataset_id}/reparse`, {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ sheet_name: sheetName, analysis_mode: "auto" }),
+      });
+      if (resp.ok) {
+        const updated: InspectionResponse = await resp.json();
+        initializedKeyDatasetRef.current = null;
+        setSelectedKeyColumn("");
+        setIssueStatuses({});
+        setCurrentIssueIndex(0);
+        onUpdateInspection(updated);
+        setActionSuccessMessage(`Loaded sheet "${sheetName}".`);
+        await fetchQualityProfileWithKey("");
+      } else {
+        const err = await resp.json().catch(() => ({}));
+        setActionError(err.detail || `Could not switch to sheet '${sheetName}'.`);
+      }
+    } catch (err: any) {
+      setActionError(`Connection error: ${err.message}`);
+    } finally {
+      setIsReparsing(false);
+    }
+  };
+
+  const handleApplyStructuralTransform = async (action: string, params: Record<string, any>) => {
+    setIsApplyingTransform(true);
+    setActionError(null);
+    setActionSuccessMessage(null);
+    try {
+      const resp = await fetch(`${API_BASE_URL}/api/datasets/${inspection.dataset_id}/clean/apply`, {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ action, params, approved: true }),
+      });
+      if (resp.ok) {
+        const updated: InspectionResponse = await resp.json();
+        onUpdateInspection(updated);
+        setActionSuccessMessage(updated.operation_summary || "Transformation applied.");
+        await fetchQualityProfileWithKey(selectedKeyColumn);
+        await fetchAuditHistory();
+      } else {
+        const err = await resp.json().catch(() => ({}));
+        setActionError(err.detail || "Transformation failed.");
+      }
+    } catch (err: any) {
+      setActionError(`Connection error: ${err.message}`);
+    } finally {
+      setIsApplyingTransform(false);
+    }
+  };
+
   return (
     <div className="inspection-view">
       {/* Single Clean Header Bar */}
@@ -542,16 +641,18 @@ export const InspectionView: React.FC<InspectionViewProps> = ({
         </div>
 
         <div style={{ display: "flex", gap: "0.65rem", alignItems: "center", flexWrap: "wrap" }}>
-          {stateIndex > 0 && (
-            <button
-              className="btn btn-secondary"
-              onClick={handleUndo}
-              disabled={isUndoing}
-              title="Undo the most recent cleaning change"
-            >
-              {isUndoing ? "Undoing..." : "↺ Undo"}
-            </button>
-          )}
+          <button
+            className="btn btn-secondary"
+            onClick={handleUndo}
+            disabled={isUndoing || stateIndex <= 0}
+            title={stateIndex > 0 ? "Undo the most recent cleaning change" : "No changes to undo yet"}
+            style={{
+              opacity: stateIndex > 0 ? 1 : 0.5,
+              borderColor: stateIndex > 0 ? "rgba(99, 102, 241, 0.5)" : undefined,
+            }}
+          >
+            {isUndoing ? "Undoing..." : stateIndex > 0 ? `↺ Undo (${stateIndex})` : "↺ Undo"}
+          </button>
           {onSaveDraftAndExit && (
             <button
               type="button"
@@ -584,7 +685,92 @@ export const InspectionView: React.FC<InspectionViewProps> = ({
         </div>
       </div>
 
+      {/* Advanced Mode Banner (shown ONLY when dataset is detected/switched to Advanced Mode) */}
+      {activeMode === "advanced" && (
+        <div
+          className="alert-banner"
+          style={{
+            background: "linear-gradient(90deg, rgba(99, 102, 241, 0.14), rgba(16, 185, 129, 0.1))",
+            border: "1px solid rgba(99, 102, 241, 0.4)",
+            borderRadius: "var(--radius-md)",
+            padding: "0.85rem 1.15rem",
+            marginBottom: "1rem",
+            display: "flex",
+            justifyContent: "space-between",
+            alignItems: "center",
+            gap: "1rem",
+            flexWrap: "wrap",
+          }}
+        >
+          <div>
+            <div style={{ display: "flex", alignItems: "center", gap: "0.55rem", fontWeight: 700, fontSize: "0.95rem", color: "var(--text-primary)" }}>
+              <span>⚡ Advanced-Level Data Detected — Now Advanced Level Mode is ON</span>
+              <span className="badge badge-secure" style={{ background: "rgba(99, 102, 241, 0.25)", color: "#c7d2fe" }}>
+                ADVANCED MODE
+              </span>
+            </div>
+            {complexityProfile?.reasons && complexityProfile.reasons.length > 0 ? (
+              <div style={{ fontSize: "0.8rem", color: "var(--text-secondary)", marginTop: "0.25rem" }}>
+                Detected: {complexityProfile.reasons.join(" • ")}
+              </div>
+            ) : (
+              <div style={{ fontSize: "0.8rem", color: "var(--text-secondary)", marginTop: "0.25rem" }}>
+                Advanced parsing, precision-safe storage, and extended analytics checks are active.
+              </div>
+            )}
+          </div>
+          <div style={{ display: "flex", gap: "0.6rem", alignItems: "center", flexWrap: "wrap" }}>
+            {availableSheets.length > 1 && (
+              <select
+                aria-label="Select Excel Sheet"
+                value={selectedSheet}
+                disabled={isReparsing}
+                onChange={(e) => handleSwitchSheet(e.target.value)}
+                style={{
+                  background: "var(--bg-primary)",
+                  border: "1px solid var(--border-subtle)",
+                  borderRadius: "var(--radius-sm)",
+                  padding: "0.35rem 0.65rem",
+                  color: "var(--text-primary)",
+                  fontSize: "0.8rem",
+                }}
+              >
+                {availableSheets.map((sh) => (
+                  <option key={sh} value={sh}>
+                    Sheet: {sh}
+                  </option>
+                ))}
+              </select>
+            )}
+            <button
+              type="button"
+              className="btn btn-primary"
+              onClick={() => setShowTransformLab((prev) => !prev)}
+              style={{ fontSize: "0.78rem", padding: "0.35rem 0.75rem" }}
+            >
+              {showTransformLab ? "Close Transform Lab" : "⚡ Open Transform Lab"}
+            </button>
+            <button
+              type="button"
+              className="btn btn-secondary"
+              disabled={isSwitchingMode}
+              onClick={() => handleToggleAnalysisMode("standard")}
+              style={{ fontSize: "0.78rem", padding: "0.35rem 0.75rem" }}
+            >
+              {isSwitchingMode ? "Switching..." : "Switch to Standard Mode"}
+            </button>
+          </div>
+        </div>
+      )}
+
       {/* Notifications */}
+      {activeMode === "advanced" && showTransformLab && (
+        <TransformLabPanel
+          inspection={inspection}
+          onApplyTransformation={handleApplyStructuralTransform}
+          isApplying={isApplyingTransform}
+        />
+      )}
       {actionSuccessMessage && (
         <div className="alert-banner alert-success" style={{ justifyContent: "space-between", alignItems: "center" }}>
           <div style={{ display: "flex", alignItems: "center", gap: "0.6rem" }}>

@@ -384,8 +384,26 @@ export function DashboardConfigView({
     if (measureCol) {
       suggestions.push(`Average ${measureCol}`);
     }
+
+    if (inspection.analysis_mode === "advanced") {
+      const hasRev = numericColumns.some((c) => ["revenue", "sales", "income"].some((k) => c.toLowerCase().includes(k)));
+      const hasCost = numericColumns.some((c) => ["spend", "cost", "expense"].some((k) => c.toLowerCase().includes(k)));
+      const hasDate = availableColumns.some((c) => ["date", "period", "quarter", "month", "year"].some((k) => c.toLowerCase().includes(k)));
+      if (hasRev && hasCost) {
+        suggestions.push("Profit Margin %", "ROAS", "Net Profit");
+      }
+      if (hasRev) {
+        suggestions.push("AOV");
+        if (hasDate) suggestions.push("QoQ Revenue Growth %");
+      }
+      if (measureCol) {
+        suggestions.push(`Median ${measureCol}`);
+      }
+      return Array.from(new Set(suggestions)).slice(0, 6);
+    }
+
     return suggestions.slice(0, 4);
-  }, [availableColumns, numericColumns]);
+  }, [availableColumns, numericColumns, inspection.analysis_mode]);
 
   const formatFriendlyOp = (op?: string): string => {
     switch (op) {
@@ -401,6 +419,14 @@ export function DashboardConfigView({
         return "Lowest (Min)";
       case "max":
         return "Highest (Max)";
+      case "median":
+        return "Median";
+      case "p90":
+        return "90th Percentile";
+      case "p95":
+        return "95th Percentile";
+      case "stddev":
+        return "Std Dev";
       default:
         return op || "Calculate";
     }
@@ -922,14 +948,15 @@ export function DashboardConfigView({
   };
 
   const buildFormulaSpec = (slot: KpiSlotConfig) => {
-    const isRatio = slot.formula_structure === "ratio_percentage" || slot.chosen_formula === "ratio_percentage";
+    const struct = slot.formula_structure || (slot.chosen_formula === "ratio_percentage" ? "ratio_percentage" : "simple_aggregation");
+    const needsOp2 = ["ratio_percentage", "margin_percentage", "roi_percentage", "derived_difference", "derived_product", "period_growth"].includes(struct);
     const op1 = slot.operand_1 || {
       source_table: "active_dataset",
       column: slot.field_mappings?.entity_column || slot.field_mappings?.measure_column || availableColumns[0] || "",
       operation: slot.chosen_formula || "distinct_count",
       filters: slot.filters || [],
     };
-    const op2 = isRatio
+    const op2 = needsOp2
       ? slot.operand_2 || {
           source_table: "active_dataset",
           column: op1.column || availableColumns[0] || "",
@@ -939,7 +966,7 @@ export function DashboardConfigView({
       : null;
 
     return {
-      formula_structure: isRatio ? "ratio_percentage" : "simple_aggregation",
+      formula_structure: struct,
       formula: slot.chosen_formula || op1.operation || "distinct_count",
       operand_1: op1,
       operand_2: op2,
@@ -2050,8 +2077,9 @@ export function DashboardConfigView({
               const hasNameOrStarted = slot.kpi_name.trim().length > 0 || Boolean(kpiGuideStep[slot.id]);
 
               const isRatioStructure =
-                slot.formula_structure === "ratio_percentage" ||
-                slot.chosen_formula === "ratio_percentage";
+                ["ratio_percentage", "margin_percentage", "roi_percentage", "derived_difference", "derived_product", "period_growth"].includes(
+                  slot.formula_structure || ""
+                ) || slot.chosen_formula === "ratio_percentage";
 
               const op1 = slot.operand_1 || {
                 source_table: "active_dataset",
@@ -2071,7 +2099,9 @@ export function DashboardConfigView({
               const matchedCount = slot.validated_result?.matched_rows ?? slot.preview_result?.matched_rows;
               const totalCount = slot.validated_result?.total_dataset_rows ?? slot.preview_result?.total_dataset_rows;
 
-              const friendlyFormula = isRatioStructure
+              const friendlyFormula = slot.plain_language_formula
+                ? slot.plain_language_formula
+                : isRatioStructure
                 ? `(${formatFriendlyOp(op1.operation)} of '${op1.column}'${op1.filters?.length ? ` where ${op1.filters.map((f) => `${f.column} = ${f.value}`).join(", ")}` : ""} ÷ ${formatFriendlyOp(op2.operation)} of '${op2.column}'${op2.filters?.length ? ` where ${op2.filters.map((f) => `${f.column} = ${f.value}`).join(", ")}` : ""}) × ${slot.multiplier ?? 100}%`
                 : `${formatFriendlyOp(op1.operation || slot.chosen_formula)} of '${op1.column}'${op1.filters?.length ? ` where ${op1.filters.map((f) => `${f.column} = ${f.value}`).join(", ")}` : ""}`;
 
@@ -2177,6 +2207,22 @@ export function DashboardConfigView({
                       <option value="max" disabled={!numericColumns.includes(op1.column)}>
                         Highest (Max) {numericColumns.includes(op1.column) ? "" : "(Needs Number Column)"}
                       </option>
+                      {inspection.analysis_mode === "advanced" && (
+                        <>
+                          <option value="median" disabled={!numericColumns.includes(op1.column)}>
+                            Median (50th %ile)
+                          </option>
+                          <option value="p90" disabled={!numericColumns.includes(op1.column)}>
+                            90th Percentile
+                          </option>
+                          <option value="p95" disabled={!numericColumns.includes(op1.column)}>
+                            95th Percentile
+                          </option>
+                          <option value="stddev" disabled={!numericColumns.includes(op1.column)}>
+                            Standard Deviation
+                          </option>
+                        </>
+                      )}
                     </select>
                   </div>
                 </div>
@@ -2394,6 +2440,13 @@ export function DashboardConfigView({
                       >
                         <option value="distinct_count">Count Unique (no duplicates)</option>
                         <option value="count">Count All Rows</option>
+                        {inspection.analysis_mode === "advanced" && (
+                          <>
+                            <option value="sum">Total (Sum)</option>
+                            <option value="average">Average</option>
+                            <option value="period">Time Period</option>
+                          </>
+                        )}
                       </select>
                     </div>
                   </div>
@@ -2439,8 +2492,9 @@ export function DashboardConfigView({
                     >
                       <option value="Employees">Employees (Count)</option>
                       <option value="count">Count</option>
-                      <option value="currency">Currency ($)</option>
+                      <option value="currency">Currency ($ / ₹)</option>
                       <option value="percentage">Percentage (%)</option>
+                      <option value="x">Multiplier (x)</option>
                       <option value="number">Plain Number</option>
                     </select>
                   </div>

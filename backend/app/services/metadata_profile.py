@@ -129,7 +129,10 @@ def generate_metadata_profile(df: pd.DataFrame, dataset_id: str = "") -> Dict[st
             if not valid_series.empty:
                 date_min = valid_series.min().isoformat() if hasattr(valid_series.min(), "isoformat") else str(valid_series.min())
                 date_max = valid_series.max().isoformat() if hasattr(valid_series.max(), "isoformat") else str(valid_series.max())
-        elif series.dtype == object and any(k in col.lower() for k in ["date", "time", "day", "hire", "exit", "birth"]):
+        elif series.dtype == object and any(
+            k in col.lower()
+            for k in ["date", "time", "day", "hire", "exit", "birth", "period", "month", "quarter", "year", "created", "updated"]
+        ):
             try:
                 parsed_dates = pd.to_datetime(valid_series.head(20), errors="coerce")
                 if parsed_dates.notna().sum() >= max(1, int(len(parsed_dates) * 0.7)):
