@@ -29,6 +29,30 @@ def test_standard_hr_csv_stays_in_standard_mode():
     assert data["row_count"] == 3
 
 
+def test_medium_hr_1500_rows_37_cols_stays_in_standard_mode():
+    """Standard 1,500-row x 37-col HR spreadsheet without advanced signals stays in Standard Mode."""
+    cols = ["employee_id", "department", "salary", "attrition"] + [f"attr_{i}" for i in range(33)]
+    header = ",".join(cols)
+    rows = [header]
+    for i in range(1500):
+        extra = ",".join(str((i + j) % 5) for j in range(33))
+        rows.append(f"E{i:04d},HR,{50000 + (i % 1000)},{'Yes' if i % 10 == 0 else 'No'},{extra}")
+    csv_bytes = "\n".join(rows).encode("utf-8")
+
+    resp = client.post(
+        "/api/datasets/upload",
+        files={"file": ("hr_1500x37.csv", io.BytesIO(csv_bytes), "text/csv")},
+        data={"dataset_name": "HR 1500x37", "analysis_mode": "auto"},
+    )
+    assert resp.status_code == 201, resp.text
+    data = resp.json()
+    assert data["row_count"] == 1500
+    assert data["column_count"] == 37
+    assert data["analysis_mode"] == "standard"
+    assert data["complexity_profile"]["recommended_mode"] == "standard"
+    assert data["complexity_profile"]["score"] == 0
+
+
 def test_semicolon_cp1252_csv_auto_parsed_and_triggers_advanced_mode():
     """Semicolon-delimited CP1252 CSV with preamble and 16-digit IDs uploads cleanly in Advanced Mode."""
     lines = [

@@ -106,7 +106,7 @@ def test_cross_filter_preserves_roas_and_roi_over_100():
 
 def test_api_interpret_respects_dataset_analysis_mode():
     rows = ["Order_ID,Revenue_INR,Marketing_Spend_INR"]
-    for i in range(1000):
+    for i in range(3000):
         rows.append(f"ORD-{i},10000,2000")
     csv_bytes = "\n".join(rows).encode("utf-8")
 

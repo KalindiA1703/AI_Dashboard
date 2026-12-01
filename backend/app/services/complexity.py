@@ -65,12 +65,12 @@ def analyze_dataset_complexity(
     score = 0
 
     # 1. Scale signals (vast dataset)
-    if row_count >= 1000 or col_count >= 15:
+    if row_count >= 3000 or col_count >= 50:
         signals["large_scale"] = True
         score += 35
-        if row_count >= 1000 and col_count >= 15:
+        if row_count >= 3000 and col_count >= 50:
             reasons.append(f"Large dataset ({row_count:,} rows × {col_count} columns)")
-        elif row_count >= 1000:
+        elif row_count >= 3000:
             reasons.append(f"Large dataset ({row_count:,} rows)")
         else:
             reasons.append(f"Wide schema ({col_count} columns)")
