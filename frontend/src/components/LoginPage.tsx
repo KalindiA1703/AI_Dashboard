@@ -22,7 +22,7 @@ export const LoginPage: React.FC<LoginPageProps> = ({
     if (username.trim() === "111" && password.trim() === "111") {
       onLoginSuccess();
     } else {
-      setError("Invalid username or password. For testing access, enter 111 for both.");
+      setError("Invalid username or password.");
     }
   };
 
@@ -119,7 +119,7 @@ export const LoginPage: React.FC<LoginPageProps> = ({
                 type="text"
                 value={username}
                 onChange={(e) => setUsername(e.target.value)}
-                placeholder="Enter username (111)"
+                placeholder="Enter username"
                 autoFocus
                 style={{
                   width: "100%",
@@ -146,7 +146,7 @@ export const LoginPage: React.FC<LoginPageProps> = ({
                 type="password"
                 value={password}
                 onChange={(e) => setPassword(e.target.value)}
-                placeholder="Enter password (111)"
+                placeholder="Enter password"
                 style={{
                   width: "100%",
                   padding: "0.68rem 0.9rem",
@@ -168,21 +168,6 @@ export const LoginPage: React.FC<LoginPageProps> = ({
               Sign In & Continue →
             </button>
           </form>
-
-          <div
-            style={{
-              marginTop: "1.25rem",
-              padding: "0.65rem 0.85rem",
-              borderRadius: "var(--radius-sm)",
-              background: "rgba(16, 185, 129, 0.08)",
-              border: "1px solid rgba(16, 185, 129, 0.28)",
-              fontSize: "0.78rem",
-              color: "#6ee7b7",
-              textAlign: "center",
-            }}
-          >
-            🧪 <strong>Testing Access:</strong> Username <code>111</code> • Password <code>111</code>
-          </div>
         </div>
       </main>
     </div>
