@@ -13,6 +13,7 @@ import type {
 } from "../types";
 import { ChartPreviewRenderer } from "./ChartPreviewRenderer";
 import { ChartExplorerModal } from "./ChartExplorerModal";
+import { FeedbackModal } from "./FeedbackModal";
 import {
   formatValueWithScale,
   extractRawNumber,
@@ -115,6 +116,8 @@ export function DashboardView({
   const [isAiEditorOpen, setIsAiEditorOpen] = useState<boolean>(false);
   const [isEditDashboardOpen, setIsEditDashboardOpen] = useState<boolean>(false);
   const [isReportOpen, setIsReportOpen] = useState<boolean>(false);
+  const [isFeedbackOpen, setIsFeedbackOpen] = useState<boolean>(false);
+  const [feedbackSubmitted, setFeedbackSubmitted] = useState<boolean>(false);
 
   // 3D Chart Explorer & Hidden Insights Modal state
   const [isExplorerOpen, setIsExplorerOpen] = useState<boolean>(false);
@@ -1089,6 +1092,25 @@ ${analysisReport.methodology_and_limitations.map((m) => `• ${m}`).join("\n")}
                 style={{ fontSize: "0.78rem", padding: "0.36rem 0.7rem" }}
               >
                 📑 Report
+              </button>
+
+              <button
+                id="dashboard-feedback-toolbar-btn"
+                type="button"
+                className="btn btn-primary"
+                onClick={() => setIsFeedbackOpen(true)}
+                style={{
+                  fontSize: "0.78rem",
+                  padding: "0.36rem 0.78rem",
+                  background: feedbackSubmitted
+                    ? "linear-gradient(135deg, #059669, #10b981)"
+                    : `linear-gradient(135deg, ${theme.palette.primary}, ${theme.palette.secondary})`,
+                  border: "none",
+                  color: "#ffffff",
+                  fontWeight: 700,
+                }}
+              >
+                {feedbackSubmitted ? "✓ Feedback Sent" : "💬 Feedback"}
               </button>
 
               {/* Compact More Tools Popover */}
@@ -2829,6 +2851,51 @@ ${analysisReport.methodology_and_limitations.map((m) => `• ${m}`).join("\n")}
           }}
         />
       )}
+
+      {/* -------------------------------------------------------------------- */}
+      {/* 7. FLOATING FEEDBACK BUTTON & MODAL                                  */}
+      {/* -------------------------------------------------------------------- */}
+      {!isPresenting && (
+        <button
+          id="floating-feedback-btn"
+          type="button"
+          className="no-print"
+          onClick={() => setIsFeedbackOpen(true)}
+          title="Share feedback on this generated dashboard"
+          style={{
+            position: "fixed",
+            right: "22px",
+            bottom: "24px",
+            zIndex: 900,
+            display: "flex",
+            alignItems: "center",
+            gap: "0.45rem",
+            padding: "0.68rem 1.15rem",
+            borderRadius: "9999px",
+            border: "1px solid rgba(255,255,255,0.22)",
+            background: feedbackSubmitted
+              ? "linear-gradient(135deg, #059669, #10b981)"
+              : `linear-gradient(135deg, ${theme.palette.primary}, ${theme.palette.secondary})`,
+            color: "#ffffff",
+            fontSize: "0.86rem",
+            fontWeight: 700,
+            boxShadow: "0 10px 28px rgba(0, 0, 0, 0.45)",
+            cursor: "pointer",
+          }}
+        >
+          <span>{feedbackSubmitted ? "✓" : "💬"}</span>
+          <span>{feedbackSubmitted ? "Feedback Sent" : "Give Feedback"}</span>
+        </button>
+      )}
+
+      <FeedbackModal
+        isOpen={isFeedbackOpen}
+        onClose={() => setIsFeedbackOpen(false)}
+        theme={theme}
+        dashboardTitle={dashboardTitle}
+        datasetId={inspection.dataset_id}
+        onSubmitted={() => setFeedbackSubmitted(true)}
+      />
     </>
   );
 }

@@ -919,6 +919,55 @@ def explore_chart_endpoint(dataset_id: str, req: ChartExploreRequest):
         raise HTTPException(status_code=500, detail=f"Chart exploration failed: {e}")
 
 
+from app.services.feedback_service import (
+    save_feedback_submission,
+    list_feedback_submissions,
+)
+
+
+class FeedbackSubmitRequest(BaseModel):
+    name: str = Field(..., min_length=1, max_length=120)
+    designation: str = Field(..., min_length=1, max_length=120)
+    place: str = Field(..., min_length=1, max_length=120)
+    field: str = Field(..., min_length=1, max_length=120)
+    overall_experience: str = Field(..., min_length=1)
+    ease_of_use: str = Field(..., min_length=1)
+    features_tried: List[str] = Field(default_factory=list)
+    ai_performed_as_expected: str = Field(..., min_length=1)
+    errors_or_difficulties: Optional[str] = ""
+    improvements_suggested: Optional[str] = ""
+    would_use_again: str = Field(..., min_length=1)
+    dashboard_title: Optional[str] = None
+    dataset_id: Optional[str] = None
+
+
+@app.post("/api/feedback", status_code=status.HTTP_201_CREATED)
+def submit_feedback_endpoint(req: FeedbackSubmitRequest):
+    """Store user feedback submitted from the generated dashboard."""
+    return save_feedback_submission(
+        name=req.name,
+        designation=req.designation,
+        place=req.place,
+        field=req.field,
+        overall_experience=req.overall_experience,
+        ease_of_use=req.ease_of_use,
+        features_tried=req.features_tried,
+        ai_performed_as_expected=req.ai_performed_as_expected,
+        errors_or_difficulties=req.errors_or_difficulties,
+        improvements_suggested=req.improvements_suggested,
+        would_use_again=req.would_use_again,
+        dashboard_title=req.dashboard_title,
+        dataset_id=req.dataset_id,
+    )
+
+
+@app.get("/api/feedback")
+def list_feedback_endpoint(limit: int = 50):
+    """Retrieve stored user feedback submissions."""
+    items = list_feedback_submissions(limit=limit)
+    return {"feedback": items, "total": len(items)}
+
+
 def _configure_frontend_bundle(application: FastAPI, dist_dir: Path) -> None:
     """Serve the built React/Vite production bundle from FastAPI when available."""
     if not dist_dir.is_dir():
