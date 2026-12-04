@@ -1,3 +1,9 @@
+# Environment secrets (keep .env.example tracked, never commit .env)
+.env
+backend/.env
+.env.local
+backend/.env.local
+
 # Python & Virtual Environments
 __pycache__/
 *.py[cod]

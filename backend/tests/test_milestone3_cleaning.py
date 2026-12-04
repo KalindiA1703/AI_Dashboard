@@ -19,8 +19,9 @@ from fastapi.testclient import TestClient
 from app.main import app
 from app.core.config import settings
 from app.services.storage import StorageEngine, compute_file_sha256
+from tests.auth_helpers import make_authenticated_client
 
-client = TestClient(app)
+client = make_authenticated_client(app, "milestone3_cleaning")
 
 @pytest.fixture
 def test_dataset():
@@ -75,7 +76,7 @@ def test_1_data_quality_profiling(test_dataset):
 def test_2_preview_without_mutation(test_dataset):
     """Verify preview computes before/after without mutating working file or database."""
     dataset_id = test_dataset["dataset_id"]
-    working_file = settings.DATA_PATH / f"working_{dataset_id}.parquet"
+    working_file = StorageEngine().get_dataset_paths(dataset_id)["working_file"]
     hash_before = compute_file_sha256(working_file)
 
     preview_payload = {
@@ -99,7 +100,7 @@ def test_2_preview_without_mutation(test_dataset):
 def test_3_unapproved_transformation_rejected(test_dataset):
     """Verify transformation without explicit approval is strictly rejected without mutation."""
     dataset_id = test_dataset["dataset_id"]
-    working_file = settings.DATA_PATH / f"working_{dataset_id}.parquet"
+    working_file = StorageEngine().get_dataset_paths(dataset_id)["working_file"]
     hash_before = compute_file_sha256(working_file)
 
     unapproved_payload = {
@@ -117,7 +118,7 @@ def test_3_unapproved_transformation_rejected(test_dataset):
 def test_4_approved_transformation_and_checkpoint(test_dataset):
     """Verify approved transformation creates durable State 1 checkpoint and updates active dataset."""
     dataset_id = test_dataset["dataset_id"]
-    working_file = settings.DATA_PATH / f"working_{dataset_id}.parquet"
+    working_file = StorageEngine().get_dataset_paths(dataset_id)["working_file"]
     orig_fp = test_dataset["logical_fingerprint"]
 
     # 1. Apply remove_duplicates
@@ -136,13 +137,14 @@ def test_4_approved_transformation_and_checkpoint(test_dataset):
     assert data["affected_row_count"] == 1
     assert data["logical_fingerprint"] != orig_fp
 
-    # Checkpoint cp_s01_e01_001.parquet must exist on disk
-    cp_file = settings.CHECKPOINTS_PATH / "cp_s01_e01_001.parquet"
+    # Checkpoint cp_s01_e01_001.parquet must exist in isolated workspace checkpoints dir
+    ds_paths = StorageEngine().get_dataset_paths(dataset_id)
+    cp_file = ds_paths["checkpoints_dir"] / "cp_s01_e01_001.parquet"
     assert cp_file.exists()
     assert compute_file_sha256(cp_file) == data["working_hash"]
 
-    # Original file in data/original/ must remain untouched!
-    orig_file = settings.ORIGINAL_PATH / test_dataset["original_filename"]
+    # Original file in isolated original/ dir must remain untouched!
+    orig_file = ds_paths["original_dir"] / test_dataset["original_filename"]
     assert orig_file.exists()
     assert compute_file_sha256(orig_file) == test_dataset["original_hash"]
 
@@ -171,7 +173,7 @@ def test_5_undo_restores_exact_previous_logical_fingerprint(test_dataset):
 def test_6_type_conversion_failure_handling(test_dataset):
     """Verify type conversion validation failure aborts without mutating dataset."""
     dataset_id = test_dataset["dataset_id"]
-    working_file = settings.DATA_PATH / f"working_{dataset_id}.parquet"
+    working_file = StorageEngine().get_dataset_paths(dataset_id)["working_file"]
     hash_before = compute_file_sha256(working_file)
 
     # Attempt invalid type conversion: department to numeric (contains 'Engineering', 'Sales')
@@ -253,7 +255,7 @@ def test_9_text_standardization_and_history(test_dataset):
 def test_10_cancellation_preserves_state(test_dataset):
     """Verify that declining/cancelling an operation leaves the active dataset and state unchanged."""
     dataset_id = test_dataset["dataset_id"]
-    working_file = settings.DATA_PATH / f"working_{dataset_id}.parquet"
+    working_file = StorageEngine().get_dataset_paths(dataset_id)["working_file"]
     hash_initial = compute_file_sha256(working_file)
 
     # User previews but never submits apply (simulating cancellation)

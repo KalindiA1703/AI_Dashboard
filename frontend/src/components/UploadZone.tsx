@@ -1,6 +1,6 @@
 import React, { useState, useRef } from "react";
 import type { InspectionResponse } from "../types";
-import { API_BASE_URL } from "../config/api";
+import { API_BASE_URL, getAuthToken } from "../config/api";
 
 interface UploadZoneProps {
   onUploadSuccess: (data: InspectionResponse) => void;
@@ -116,6 +116,11 @@ export const UploadZone: React.FC<UploadZoneProps> = ({ onUploadSuccess }) => {
 
     const xhr = new XMLHttpRequest();
     xhr.open("POST", `${API_BASE_URL}/api/datasets/upload`);
+    xhr.withCredentials = true;
+    const token = getAuthToken();
+    if (token) {
+      xhr.setRequestHeader("Authorization", `Bearer ${token}`);
+    }
 
     xhr.upload.onprogress = (event) => {
       if (event.lengthComputable) {

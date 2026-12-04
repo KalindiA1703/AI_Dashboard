@@ -8,7 +8,7 @@ import type {
   OperationHistoryItem,
   QualityProfileResponse
 } from "../types";
-import { API_BASE_URL } from "../config/api";
+import { apiFetch } from "../config/api";
 import { TransformLabPanel } from "./TransformLabPanel";
 import {
   formatActionLabel,
@@ -171,17 +171,29 @@ export const InspectionView: React.FC<InspectionViewProps> = ({
     setActionError(null);
   };
 
-  const handleDownloadCleanedReport = (format: "xlsx" | "csv" = "xlsx") => {
-    const url = `${API_BASE_URL}/api/datasets/${inspection.dataset_id}/export?format=${format}`;
-    const link = document.createElement("a");
-    link.href = url;
-    link.setAttribute(
-      "download",
-      `cleaned_${inspection.original_filename.replace(/\.[^/.]+$/, "")}_state${stateIndex}.${format}`
-    );
-    document.body.appendChild(link);
-    link.click();
-    document.body.removeChild(link);
+  const handleDownloadCleanedReport = async (format: "xlsx" | "csv" = "xlsx") => {
+    try {
+      const resp = await apiFetch(`/api/datasets/${inspection.dataset_id}/export?format=${format}`);
+      if (!resp.ok) {
+        const err = await resp.json().catch(() => ({}));
+        setActionError(err.detail || `Export failed (HTTP ${resp.status})`);
+        return;
+      }
+      const blob = await resp.blob();
+      const blobUrl = URL.createObjectURL(blob);
+      const link = document.createElement("a");
+      link.href = blobUrl;
+      link.setAttribute(
+        "download",
+        `cleaned_${inspection.original_filename.replace(/\.[^/.]+$/, "")}_state${stateIndex}.${format}`
+      );
+      document.body.appendChild(link);
+      link.click();
+      document.body.removeChild(link);
+      URL.revokeObjectURL(blobUrl);
+    } catch (err: any) {
+      setActionError(err?.message || "Failed to download cleaned export.");
+    }
   };
 
   const copyFingerprint = () => {
@@ -193,7 +205,7 @@ export const InspectionView: React.FC<InspectionViewProps> = ({
   const fetchAuditHistory = async () => {
     setIsLoadingHistory(true);
     try {
-      const resp = await fetch(`${API_BASE_URL}/api/datasets/${inspection.dataset_id}/history`);
+      const resp = await apiFetch(`/api/datasets/${inspection.dataset_id}/history`);
       if (resp.ok) {
         const data = await resp.json();
         setHistoryItems(data.history || []);
@@ -210,10 +222,10 @@ export const InspectionView: React.FC<InspectionViewProps> = ({
     try {
       const activeKey = keyCol !== undefined ? keyCol : selectedKeyColumn;
       const url = activeKey
-        ? `${API_BASE_URL}/api/datasets/${inspection.dataset_id}/profile?key_column=${encodeURIComponent(activeKey)}`
-        : `${API_BASE_URL}/api/datasets/${inspection.dataset_id}/profile`;
+        ? `/api/datasets/${inspection.dataset_id}/profile?key_column=${encodeURIComponent(activeKey)}`
+        : `/api/datasets/${inspection.dataset_id}/profile`;
 
-      const resp = await fetch(url);
+      const resp = await apiFetch(url);
       if (resp.ok) {
         const data: QualityProfileResponse = await resp.json();
         const issues = data.issues || [];
@@ -229,8 +241,8 @@ export const InspectionView: React.FC<InspectionViewProps> = ({
           const autoKey = cols.find(isProbableKeyColumn);
           if (autoKey && !activeKey) {
             setSelectedKeyColumn(autoKey);
-            const autoResp = await fetch(
-              `${API_BASE_URL}/api/datasets/${inspection.dataset_id}/profile?key_column=${encodeURIComponent(autoKey)}`
+            const autoResp = await apiFetch(
+              `/api/datasets/${inspection.dataset_id}/profile?key_column=${encodeURIComponent(autoKey)}`
             );
             if (autoResp.ok) {
               const autoData: QualityProfileResponse = await autoResp.json();
@@ -331,7 +343,7 @@ export const InspectionView: React.FC<InspectionViewProps> = ({
     }
 
     try {
-      const resp = await fetch(`${API_BASE_URL}/api/datasets/${inspection.dataset_id}/clean/apply`, {
+      const resp = await apiFetch(`/api/datasets/${inspection.dataset_id}/clean/apply`, {
         method: "POST",
         headers: { "Content-Type": "application/json" },
         body: JSON.stringify({
@@ -390,7 +402,7 @@ export const InspectionView: React.FC<InspectionViewProps> = ({
     setActionError(null);
     setIsPreviewLoading(true);
     try {
-      const resp = await fetch(`${API_BASE_URL}/api/datasets/${inspection.dataset_id}/clean/preview`, {
+      const resp = await apiFetch(`/api/datasets/${inspection.dataset_id}/clean/preview`, {
         method: "POST",
         headers: { "Content-Type": "application/json" },
         body: JSON.stringify({
@@ -436,7 +448,7 @@ export const InspectionView: React.FC<InspectionViewProps> = ({
     try {
       for (const issue of safeAutoFixIssues) {
         const act = issue.recommended_actions[0];
-        const resp = await fetch(`${API_BASE_URL}/api/datasets/${inspection.dataset_id}/clean/apply`, {
+        const resp = await apiFetch(`/api/datasets/${inspection.dataset_id}/clean/apply`, {
           method: "POST",
           headers: { "Content-Type": "application/json" },
           body: JSON.stringify({
@@ -495,7 +507,7 @@ export const InspectionView: React.FC<InspectionViewProps> = ({
     setActionSuccessMessage(null);
 
     try {
-      const resp = await fetch(`${API_BASE_URL}/api/datasets/${inspection.dataset_id}/undo`, {
+      const resp = await apiFetch(`/api/datasets/${inspection.dataset_id}/undo`, {
         method: "POST"
       });
       if (resp.ok) {
@@ -533,7 +545,7 @@ export const InspectionView: React.FC<InspectionViewProps> = ({
     setIsSwitchingMode(true);
     setActionError(null);
     try {
-      const resp = await fetch(`${API_BASE_URL}/api/datasets/${inspection.dataset_id}/mode`, {
+      const resp = await apiFetch(`/api/datasets/${inspection.dataset_id}/mode`, {
         method: "POST",
         headers: { "Content-Type": "application/json" },
         body: JSON.stringify({ mode: nextMode }),
@@ -567,7 +579,7 @@ export const InspectionView: React.FC<InspectionViewProps> = ({
     setActionError(null);
     setActionSuccessMessage(null);
     try {
-      const resp = await fetch(`${API_BASE_URL}/api/datasets/${inspection.dataset_id}/reparse`, {
+      const resp = await apiFetch(`/api/datasets/${inspection.dataset_id}/reparse`, {
         method: "POST",
         headers: { "Content-Type": "application/json" },
         body: JSON.stringify({ sheet_name: sheetName, analysis_mode: "auto" }),
@@ -597,7 +609,7 @@ export const InspectionView: React.FC<InspectionViewProps> = ({
     setActionError(null);
     setActionSuccessMessage(null);
     try {
-      const resp = await fetch(`${API_BASE_URL}/api/datasets/${inspection.dataset_id}/clean/apply`, {
+      const resp = await apiFetch(`/api/datasets/${inspection.dataset_id}/clean/apply`, {
         method: "POST",
         headers: { "Content-Type": "application/json" },
         body: JSON.stringify({ action, params, approved: true }),

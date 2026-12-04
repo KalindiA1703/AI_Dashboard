@@ -1,6 +1,26 @@
 /**
- * TypeScript types for Data Ingestion, Quality Profiling, and Approval-Based Cleaning.
+ * TypeScript types for Auth, Workspaces, Data Ingestion, Quality Profiling, and Dashboards.
  */
+
+export interface AuthUser {
+  id: string;
+  email: string;
+  username: string;
+  full_name: string;
+  plan_tier: string;
+}
+
+export interface AuthWorkspace {
+  id: string;
+  name: string;
+}
+
+export interface AuthResponse {
+  access_token: string;
+  token_type: string;
+  user: AuthUser;
+  workspace: AuthWorkspace;
+}
 
 export interface ColumnMetric {
   name: string;

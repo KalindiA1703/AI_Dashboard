@@ -16,8 +16,9 @@ import pandas as pd
 from fastapi.testclient import TestClient
 
 from app.main import app
+from tests.auth_helpers import make_authenticated_client
 
-client = TestClient(app)
+client = make_authenticated_client(app, "final_dashboard")
 
 @pytest.fixture
 def analytics_dataset():
@@ -172,8 +173,9 @@ def test_3_anti_hallucination_report_generation(analytics_dataset):
     assert len(report["recommended_actions"]) >= 2
     assert report["total_records_analyzed"] == 8
 
-def test_4_ai_editor_natural_language_interpretation():
+def test_4_ai_editor_natural_language_interpretation(analytics_dataset):
     """Verify natural language layout customization requests generate structured previews with diffs."""
+    dataset_id = analytics_dataset["dataset_id"]
     current_config = {
         "theme_id": "midnight-executive",
         "kpi_slots": [{"id": "k1"}, {"id": "k2"}, {"id": "k3"}],
@@ -188,7 +190,7 @@ def test_4_ai_editor_natural_language_interpretation():
 
     # Request 1: Move logo to top right
     resp1 = client.post(
-        "/api/datasets/dummy/editor/interpret",
+        f"/api/datasets/{dataset_id}/editor/interpret",
         json={"prompt": "Move the logo to the top-right corner", "current_config": current_config}
     )
     assert resp1.status_code == 200
@@ -198,7 +200,7 @@ def test_4_ai_editor_natural_language_interpretation():
 
     # Request 2: Put all KPIs in a single row
     resp2 = client.post(
-        "/api/datasets/dummy/editor/interpret",
+        f"/api/datasets/{dataset_id}/editor/interpret",
         json={"prompt": "Place all KPI cards in one row", "current_config": current_config}
     )
     assert resp2.status_code == 200
@@ -207,7 +209,7 @@ def test_4_ai_editor_natural_language_interpretation():
 
     # Request 3: Make dashboard suitable for executive presentation
     resp3 = client.post(
-        "/api/datasets/dummy/editor/interpret",
+        f"/api/datasets/{dataset_id}/editor/interpret",
         json={"prompt": "Make this dashboard suitable for an executive presentation", "current_config": current_config}
     )
     assert resp3.status_code == 200
@@ -217,7 +219,7 @@ def test_4_ai_editor_natural_language_interpretation():
 
     # Request 4: Move buttons away from header / to bottom
     resp4 = client.post(
-        "/api/datasets/dummy/editor/interpret",
+        f"/api/datasets/{dataset_id}/editor/interpret",
         json={"prompt": "Move dashboard action buttons away from header to the bottom", "current_config": current_config}
     )
     assert resp4.status_code == 200
@@ -226,7 +228,7 @@ def test_4_ai_editor_natural_language_interpretation():
 
     # Request 5: Provide image / screenshot reference
     resp5 = client.post(
-        "/api/datasets/dummy/editor/interpret",
+        f"/api/datasets/{dataset_id}/editor/interpret",
         json={
             "prompt": "",
             "current_config": current_config,

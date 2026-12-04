@@ -119,14 +119,22 @@ def _detect_header_row(preview_rows: List[List[Any]], explicit_header_row: Optio
 
 class IngestionService:
     def __init__(self, storage_engine: Optional[StorageEngine] = None):
-        self.storage = storage_engine or StorageEngine()
+        self._storage = storage_engine
         settings.ensure_directories()
+
+    @property
+    def storage(self) -> StorageEngine:
+        if self._storage is None:
+            self._storage = StorageEngine()
+        return self._storage
 
     def stream_and_save_upload(
         self,
         stream_chunks: Any,
         filename: str,
-        content_length: Optional[int] = None
+        content_length: Optional[int] = None,
+        workspace_id: Optional[str] = None,
+        dataset_id: Optional[str] = None,
     ) -> Tuple[Path, str, int]:
         """Stream uploaded file to disk with strict 50 MiB limit enforcement (FR-001, DL-015, T-01).
 
@@ -139,7 +147,12 @@ class IngestionService:
 
         unique_id = uuid.uuid4().hex[:12]
         safe_name = f"{unique_id}_{Path(filename).name}"
-        target_path = settings.ORIGINAL_PATH / safe_name
+        if workspace_id and dataset_id:
+            orig_dir = settings.dataset_original_dir(workspace_id, dataset_id)
+            orig_dir.mkdir(parents=True, exist_ok=True)
+            target_path = orig_dir / safe_name
+        else:
+            target_path = settings.ORIGINAL_PATH / safe_name
 
         bytes_written = 0
         with open(target_path, "wb") as f:
@@ -178,14 +191,29 @@ class IngestionService:
         extra_warnings: Optional[List[Dict[str, Any]]] = None,
         requested_mode: str = "auto",
         existing_dataset_id: Optional[str] = None,
+        workspace_id: Optional[str] = None,
+        owner_user_id: Optional[str] = None,
+        preset_dataset_id: Optional[str] = None,
     ) -> Dict[str, Any]:
-        """Persist working Parquet, register/update SQLite metadata, and compute inspection payload."""
+        """Persist working Parquet, register/update DB metadata, and compute inspection payload."""
+        from datetime import datetime, timezone
+
         canonical_headers = df.columns.tolist()
         matrix = df.values.tolist()
         logical_fingerprint = compute_logical_fingerprint(canonical_headers, matrix)
 
-        dataset_id = existing_dataset_id or str(uuid.uuid4())
-        working_file = settings.DATA_PATH / f"working_{dataset_id}.parquet"
+        dataset_id = existing_dataset_id or preset_dataset_id or str(uuid.uuid4())
+        if existing_dataset_id and workspace_id is None:
+            existing_rec = self.storage.get_dataset_record(existing_dataset_id)
+            if existing_rec:
+                workspace_id = existing_rec.get("workspace_id")
+                owner_user_id = existing_rec.get("owner_user_id")
+
+        ds_paths = self.storage.get_dataset_paths(dataset_id, workspace_id=workspace_id)
+        ds_paths["dataset_dir"].mkdir(parents=True, exist_ok=True)
+        ds_paths["checkpoints_dir"].mkdir(parents=True, exist_ok=True)
+        working_file = ds_paths["working_file"]
+
         storage_df = sanitize_dataframe_for_storage(df)
         storage_df.to_parquet(working_file, index=False, engine="pyarrow")
         flush_file(working_file)
@@ -203,6 +231,7 @@ class IngestionService:
         }
 
         original_hash = compute_file_sha256(file_path)
+        now_str = datetime.now(timezone.utc).isoformat()
         with self.storage._get_connection() as conn:
             if existing_dataset_id:
                 # Reset checkpoints/operations on re-parse of original file
@@ -219,22 +248,31 @@ class IngestionService:
             else:
                 conn.execute(
                     """
-                    INSERT INTO datasets (id, name, original_filename, original_hash, logical_fingerprint, status, analysis_mode, ingestion_meta, created_at)
-                    VALUES (?, ?, ?, ?, ?, 'IDLE', ?, ?, datetime('now'))
+                    INSERT INTO datasets (id, workspace_id, owner_user_id, name, original_filename, original_hash, logical_fingerprint, status, analysis_mode, ingestion_meta, created_at)
+                    VALUES (?, ?, ?, ?, ?, ?, ?, 'IDLE', ?, ?, ?)
                     """,
                     (
                         dataset_id,
+                        workspace_id,
+                        owner_user_id,
                         dataset_name,
                         file_path.name,
                         original_hash,
                         logical_fingerprint,
                         active_mode,
                         json.dumps(persisted_meta),
+                        now_str,
                     ),
                 )
 
         # Create Initial State 0 Checkpoint (DL-012)
-        self.storage.create_checkpoint(dataset_id, state_index=0, epoch_index=1, source_path=working_file)
+        self.storage.create_checkpoint(
+            dataset_id,
+            state_index=0,
+            epoch_index=1,
+            source_path=working_file,
+            checkpoints_dir=ds_paths["checkpoints_dir"],
+        )
 
         row_count = len(df)
         column_metrics = []
@@ -316,6 +354,9 @@ class IngestionService:
         header_row: Optional[int] = None,
         requested_mode: str = "auto",
         existing_dataset_id: Optional[str] = None,
+        workspace_id: Optional[str] = None,
+        owner_user_id: Optional[str] = None,
+        preset_dataset_id: Optional[str] = None,
     ) -> Dict[str, Any]:
         """Parse raw CSV with encoding/delimiter/preamble detection and safe precision preservation."""
         encoding = _detect_csv_encoding(file_path)
@@ -429,6 +470,9 @@ class IngestionService:
             extra_warnings=extra_warnings,
             requested_mode=requested_mode,
             existing_dataset_id=existing_dataset_id,
+            workspace_id=workspace_id,
+            owner_user_id=owner_user_id,
+            preset_dataset_id=preset_dataset_id,
         )
 
     def parse_and_inspect_excel(
@@ -439,6 +483,9 @@ class IngestionService:
         header_row: Optional[int] = None,
         requested_mode: str = "auto",
         existing_dataset_id: Optional[str] = None,
+        workspace_id: Optional[str] = None,
+        owner_user_id: Optional[str] = None,
+        preset_dataset_id: Optional[str] = None,
     ) -> Dict[str, Any]:
         """Parse Excel (.xlsx) workbook with sheet selection, preamble detection, and inspection."""
         try:
@@ -515,6 +562,9 @@ class IngestionService:
             ingestion_meta=ingestion_meta,
             requested_mode=requested_mode,
             existing_dataset_id=existing_dataset_id,
+            workspace_id=workspace_id,
+            owner_user_id=owner_user_id,
+            preset_dataset_id=preset_dataset_id,
         )
 
     def parse_and_inspect_dataset(
@@ -525,6 +575,9 @@ class IngestionService:
         header_row: Optional[int] = None,
         requested_mode: str = "auto",
         existing_dataset_id: Optional[str] = None,
+        workspace_id: Optional[str] = None,
+        owner_user_id: Optional[str] = None,
+        preset_dataset_id: Optional[str] = None,
     ) -> Dict[str, Any]:
         """Dispatch parsing based on file extension."""
         ext = file_path.suffix.lower()
@@ -536,6 +589,9 @@ class IngestionService:
                 header_row=header_row,
                 requested_mode=requested_mode,
                 existing_dataset_id=existing_dataset_id,
+                workspace_id=workspace_id,
+                owner_user_id=owner_user_id,
+                preset_dataset_id=preset_dataset_id,
             )
         elif ext == ".csv":
             return self.parse_and_inspect_csv(
@@ -544,6 +600,9 @@ class IngestionService:
                 header_row=header_row,
                 requested_mode=requested_mode,
                 existing_dataset_id=existing_dataset_id,
+                workspace_id=workspace_id,
+                owner_user_id=owner_user_id,
+                preset_dataset_id=preset_dataset_id,
             )
         else:
             raise DataFormatError(f"Unsupported file extension: {ext}")
@@ -562,7 +621,8 @@ class IngestionService:
             if not ds_row:
                 raise DataFormatError("Dataset record not found.")
 
-        original_path = settings.ORIGINAL_PATH / ds_row["original_filename"]
+        ds_paths = self.storage.get_dataset_paths(dataset_id, workspace_id=ds_row.get("workspace_id"))
+        original_path = ds_paths["original_dir"] / ds_row["original_filename"]
         if not original_path.exists():
             raise DataFormatError("Original source file is missing from local storage.")
 
@@ -573,4 +633,6 @@ class IngestionService:
             header_row=header_row,
             requested_mode=requested_mode,
             existing_dataset_id=dataset_id,
+            workspace_id=ds_row.get("workspace_id"),
+            owner_user_id=ds_row.get("owner_user_id"),
         )

@@ -18,21 +18,8 @@ class ConfigValidationError(Exception):
     pass
 
 def init_config_storage():
-    """Ensure dashboard_configurations table exists in storage SQLite database."""
-    storage = StorageEngine()
-    with storage._get_connection() as conn:
-        conn.execute("""
-        CREATE TABLE IF NOT EXISTS dashboard_configurations (
-            id TEXT PRIMARY KEY,
-            dataset_id TEXT NOT NULL,
-            state_index INTEGER NOT NULL,
-            theme_id TEXT NOT NULL,
-            config_json TEXT NOT NULL,
-            created_at TEXT NOT NULL,
-            updated_at TEXT NOT NULL,
-            FOREIGN KEY (dataset_id) REFERENCES datasets(id)
-        );
-        """)
+    """Ensure dashboard_configurations table exists in configured database."""
+    StorageEngine()
 
 def validate_dashboard_configuration(
     df: pd.DataFrame,
@@ -123,9 +110,11 @@ def save_dashboard_configuration(
     dataset_id: str,
     state_index: int,
     theme_id: str,
-    config: Dict[str, Any]
+    config: Dict[str, Any],
+    workspace_id: Optional[str] = None,
+    owner_user_id: Optional[str] = None,
 ) -> Dict[str, Any]:
-    """Persist dashboard configuration into SQLite."""
+    """Persist dashboard configuration into database."""
     init_config_storage()
     now_str = datetime.datetime.now(datetime.timezone.utc).isoformat()
     config_id = f"config_{dataset_id}"
@@ -133,15 +122,19 @@ def save_dashboard_configuration(
     storage = StorageEngine()
     with storage._get_connection() as conn:
         conn.execute("""
-        INSERT INTO dashboard_configurations (id, dataset_id, state_index, theme_id, config_json, created_at, updated_at)
-        VALUES (?, ?, ?, ?, ?, ?, ?)
+        INSERT INTO dashboard_configurations (id, workspace_id, owner_user_id, dataset_id, state_index, theme_id, config_json, created_at, updated_at)
+        VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)
         ON CONFLICT(id) DO UPDATE SET
+            workspace_id = COALESCE(excluded.workspace_id, dashboard_configurations.workspace_id),
+            owner_user_id = COALESCE(excluded.owner_user_id, dashboard_configurations.owner_user_id),
             state_index = excluded.state_index,
             theme_id = excluded.theme_id,
             config_json = excluded.config_json,
             updated_at = excluded.updated_at
         """, (
             config_id,
+            workspace_id,
+            owner_user_id,
             dataset_id,
             state_index,
             theme_id,

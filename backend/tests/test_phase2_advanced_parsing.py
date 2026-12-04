@@ -7,8 +7,9 @@ from fastapi.testclient import TestClient
 from app.main import app
 from app.services.advanced_parsers import parse_advanced_numeric, parse_advanced_datetime
 from app.services.cleaning import profile_data_quality, execute_cleaning_action
+from tests.auth_helpers import make_authenticated_client
 
-client = TestClient(app)
+client = make_authenticated_client(app, "phase2")
 
 
 def test_advanced_numeric_parser_handles_indian_euro_accounting_and_units():

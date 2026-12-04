@@ -1,6 +1,6 @@
 import React, { useEffect, useState } from "react";
 import type { InspectionResponse } from "../types";
-import { API_BASE_URL } from "../config/api";
+import { apiFetch } from "../config/api";
 
 interface TransformLabPanelProps {
   inspection: InspectionResponse;
@@ -66,7 +66,7 @@ export const TransformLabPanel: React.FC<TransformLabPanelProps> = ({
     async function loadSuggestions() {
       setLoadingSuggestions(true);
       try {
-        const resp = await fetch(`${API_BASE_URL}/api/datasets/${inspection.dataset_id}/transform-suggestions`);
+        const resp = await apiFetch(`/api/datasets/${inspection.dataset_id}/transform-suggestions`);
         if (resp.ok) {
           const data = await resp.json();
           if (mounted) {

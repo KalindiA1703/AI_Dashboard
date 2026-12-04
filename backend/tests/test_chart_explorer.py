@@ -6,6 +6,7 @@ import numpy as np
 from fastapi.testclient import TestClient
 
 from app.main import app
+from tests.auth_helpers import make_authenticated_client
 from app.services.chart_explorer_service import (
     generate_chart_story,
     evaluate_and_build_3d_model,
@@ -13,7 +14,7 @@ from app.services.chart_explorer_service import (
     explore_chart_comprehensive
 )
 
-client = TestClient(app)
+client = make_authenticated_client(app, "chart_explorer")
 
 
 # -----------------------------------------------------------------------------
@@ -267,18 +268,23 @@ def test_universal_insights_mitigation_strategy(sales_ecommerce_df):
 
 def test_api_chart_explore_endpoint():
     """Test full integration with FastAPI endpoint /api/datasets/{dataset_id}/charts/explore."""
-    # Find an existing parquet dataset in data/
-    import glob
-    from pathlib import Path
-    data_dir = Path(__file__).resolve().parent.parent / "data"
-    parquets = list(data_dir.glob("working_*.parquet"))
-    assert len(parquets) > 0, "At least one working parquet file must exist in data/"
-
-    dataset_id = parquets[0].stem.replace("working_", "")
-    test_df = pd.read_parquet(parquets[0])
-    cols = test_df.columns.tolist()
-    first_col = cols[0]
-    second_col = cols[1] if len(cols) > 1 else first_col
+    import io
+    csv_bytes = (
+        "Department,Revenue,Headcount\n"
+        "Engineering,420000,14\n"
+        "Sales,680000,22\n"
+        "Marketing,210000,8\n"
+        "Finance,310000,6\n"
+    ).encode("utf-8")
+    up = client.post(
+        "/api/datasets/upload",
+        files={"file": ("explore_test.csv", io.BytesIO(csv_bytes), "text/csv")},
+        data={"dataset_name": "Chart Explorer Test"},
+    )
+    assert up.status_code == 201, up.text
+    dataset_id = up.json()["dataset_id"]
+    first_col = "Department"
+    second_col = "Revenue"
 
     payload = {
         "chart": {

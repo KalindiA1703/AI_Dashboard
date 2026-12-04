@@ -13,30 +13,8 @@ from app.services.storage import StorageEngine
 
 
 def init_feedback_storage() -> None:
-    """Ensure feedback_submissions table exists in SQLite database."""
-    storage = StorageEngine()
-    with storage._get_connection() as conn:
-        conn.execute(
-            """
-            CREATE TABLE IF NOT EXISTS feedback_submissions (
-                id TEXT PRIMARY KEY,
-                name TEXT NOT NULL,
-                designation TEXT NOT NULL,
-                place TEXT NOT NULL,
-                field TEXT NOT NULL,
-                overall_experience TEXT NOT NULL,
-                ease_of_use TEXT NOT NULL,
-                features_tried TEXT NOT NULL,
-                ai_performed_as_expected TEXT NOT NULL,
-                errors_or_difficulties TEXT DEFAULT '',
-                improvements_suggested TEXT DEFAULT '',
-                would_use_again TEXT NOT NULL,
-                dashboard_title TEXT,
-                dataset_id TEXT,
-                created_at TEXT NOT NULL
-            );
-            """
-        )
+    """Ensure feedback_submissions table exists in configured database."""
+    StorageEngine()
 
 
 def save_feedback_submission(
@@ -53,8 +31,10 @@ def save_feedback_submission(
     improvements_suggested: Optional[str] = "",
     dashboard_title: Optional[str] = None,
     dataset_id: Optional[str] = None,
+    workspace_id: Optional[str] = None,
+    owner_user_id: Optional[str] = None,
 ) -> Dict[str, Any]:
-    """Persist a user feedback submission to SQLite."""
+    """Persist a user feedback submission to database."""
     init_feedback_storage()
     feedback_id = str(uuid.uuid4())
     created_at = datetime.datetime.now(datetime.timezone.utc).isoformat()
@@ -65,15 +45,17 @@ def save_feedback_submission(
         conn.execute(
             """
             INSERT INTO feedback_submissions (
-                id, name, designation, place, field,
+                id, workspace_id, owner_user_id, name, designation, place, field,
                 overall_experience, ease_of_use, features_tried,
                 ai_performed_as_expected, errors_or_difficulties,
                 improvements_suggested, would_use_again,
                 dashboard_title, dataset_id, created_at
-            ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+            ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
             """,
             (
                 feedback_id,
+                workspace_id,
+                owner_user_id,
                 name.strip(),
                 designation.strip(),
                 place.strip(),
@@ -98,19 +80,33 @@ def save_feedback_submission(
     }
 
 
-def list_feedback_submissions(limit: int = 50) -> List[Dict[str, Any]]:
-    """List recent feedback submissions ordered newest first."""
+def list_feedback_submissions(
+    limit: int = 50,
+    owner_user_id: Optional[str] = None,
+) -> List[Dict[str, Any]]:
+    """List recent feedback submissions ordered newest first, optionally scoped to user."""
     init_feedback_storage()
     storage = StorageEngine()
     with storage._get_connection() as conn:
-        rows = conn.execute(
-            """
-            SELECT * FROM feedback_submissions
-            ORDER BY created_at DESC
-            LIMIT ?
-            """,
-            (limit,),
-        ).fetchall()
+        if owner_user_id:
+            rows = conn.execute(
+                """
+                SELECT * FROM feedback_submissions
+                WHERE owner_user_id = ?
+                ORDER BY created_at DESC
+                LIMIT ?
+                """,
+                (owner_user_id, limit),
+            ).fetchall()
+        else:
+            rows = conn.execute(
+                """
+                SELECT * FROM feedback_submissions
+                ORDER BY created_at DESC
+                LIMIT ?
+                """,
+                (limit,),
+            ).fetchall()
 
     results: List[Dict[str, Any]] = []
     for row in rows:

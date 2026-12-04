@@ -4,8 +4,9 @@ import io
 import pytest
 from fastapi.testclient import TestClient
 from app.main import app
+from tests.auth_helpers import make_authenticated_client
 
-client = TestClient(app)
+client = make_authenticated_client(app, "project_drafts")
 
 def test_project_draft_lifecycle():
     """Verify saving a draft project, listing recent projects, and retrieving it."""

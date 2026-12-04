@@ -1,18 +1,19 @@
 """Unit tests for the dashboard user feedback submission and retrieval API."""
 
 from pathlib import Path
-from fastapi.testclient import TestClient
 
 from app.core.config import settings
 from app.main import app
+from tests.auth_helpers import make_authenticated_client
 
 
 def test_submit_and_list_feedback(tmp_path: Path, monkeypatch):
     """Verify POST /api/feedback validates, stores, and returns feedback records."""
     temp_db = tmp_path / "test_feedback.db"
+    monkeypatch.setattr(settings, "DATABASE_URL", "")
     monkeypatch.setattr(settings, "DB_PATH", temp_db)
 
-    client = TestClient(app)
+    client = make_authenticated_client(app, "feedback_submit")
 
     payload = {
         "name": "Aarav Mehta",
@@ -52,8 +53,9 @@ def test_submit_and_list_feedback(tmp_path: Path, monkeypatch):
 def test_feedback_rejects_missing_required_fields(tmp_path: Path, monkeypatch):
     """Verify missing required fields return HTTP 422 validation error."""
     temp_db = tmp_path / "test_feedback_invalid.db"
+    monkeypatch.setattr(settings, "DATABASE_URL", "")
     monkeypatch.setattr(settings, "DB_PATH", temp_db)
 
-    client = TestClient(app)
+    client = make_authenticated_client(app, "feedback_invalid")
     resp = client.post("/api/feedback", json={"name": ""})
     assert resp.status_code == 422

@@ -5,8 +5,9 @@ import pandas as pd
 from fastapi.testclient import TestClient
 
 from app.main import app
+from tests.auth_helpers import make_authenticated_client
 
-client = TestClient(app)
+client = make_authenticated_client(app, "phase4")
 
 
 def test_unpivot_derive_split_merge_rename_drop_and_undo_e2e():

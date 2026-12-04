@@ -247,13 +247,20 @@ def suggest_chart_titles(
         f"Comparative {measure} Across {dim}s"
     ]
 
+def _logo_dir_for_dataset(dataset_id: str, workspace_id: Optional[str] = None) -> Path:
+    from app.services.storage import StorageEngine
+    storage = StorageEngine()
+    return storage.get_dataset_paths(dataset_id, workspace_id=workspace_id)["dataset_dir"]
+
+
 def save_uploaded_logo(
     dataset_id: str,
     file_bytes: bytes,
     filename: str,
-    content_type: str
+    content_type: str,
+    workspace_id: Optional[str] = None,
 ) -> Dict[str, Any]:
-    """Validate and persist company logo to local storage."""
+    """Validate and persist company logo to isolated dataset storage."""
     if len(file_bytes) > MAX_LOGO_SIZE_BYTES:
         raise HTTPException(
             status_code=413,
@@ -273,10 +280,9 @@ def save_uploaded_logo(
             detail="File content does not match verified image magic bytes."
         )
 
-    # Save to local data dir
-    data_dir = settings.DATA_PATH
+    data_dir = _logo_dir_for_dataset(dataset_id, workspace_id=workspace_id)
     data_dir.mkdir(parents=True, exist_ok=True)
-    
+
     # Remove any existing logo for this dataset
     for existing in data_dir.glob(f"logo_{dataset_id}.*"):
         try:
@@ -298,18 +304,18 @@ def save_uploaded_logo(
         "logo_url": f"/api/datasets/{dataset_id}/logo"
     }
 
-def get_logo_file(dataset_id: str) -> Optional[Path]:
+def get_logo_file(dataset_id: str, workspace_id: Optional[str] = None) -> Optional[Path]:
     """Retrieve Path to stored company logo if exists."""
-    data_dir = settings.DATA_PATH
+    data_dir = _logo_dir_for_dataset(dataset_id, workspace_id=workspace_id)
     for path in data_dir.glob(f"logo_{dataset_id}.*"):
         if path.is_file():
             return path
     return None
 
-def delete_logo_file(dataset_id: str) -> bool:
+def delete_logo_file(dataset_id: str, workspace_id: Optional[str] = None) -> bool:
     """Delete stored logo from local storage."""
     deleted = False
-    data_dir = settings.DATA_PATH
+    data_dir = _logo_dir_for_dataset(dataset_id, workspace_id=workspace_id)
     for path in data_dir.glob(f"logo_{dataset_id}.*"):
         if path.is_file():
             try:

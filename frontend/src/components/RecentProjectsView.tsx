@@ -1,6 +1,6 @@
 import { useState, useEffect } from "react";
 import type { SavedProject } from "../types";
-import { API_BASE_URL } from "../config/api";
+import { apiFetch } from "../config/api";
 
 interface RecentProjectsViewProps {
   onResumeProject: (project: SavedProject) => void;
@@ -16,7 +16,7 @@ export function RecentProjectsView({ onResumeProject, onRefreshTrigger }: Recent
   const fetchRecentProjects = async () => {
     try {
       setLoading(true);
-      const resp = await fetch(`${API_BASE_URL}/api/projects/recent`);
+      const resp = await apiFetch(`/api/projects/recent`);
       if (resp.ok) {
         const data = await resp.json();
         setProjects(data.projects || []);
@@ -38,7 +38,7 @@ export function RecentProjectsView({ onResumeProject, onRefreshTrigger }: Recent
 
     try {
       setDeletingId(projectId);
-      const resp = await fetch(`${API_BASE_URL}/api/projects/${projectId}`, {
+      const resp = await apiFetch(`/api/projects/${projectId}`, {
         method: "DELETE",
       });
       if (resp.ok) {
@@ -143,7 +143,7 @@ export function RecentProjectsView({ onResumeProject, onRefreshTrigger }: Recent
               margin: "0.35rem 0 0 0",
             }}
           >
-            Pick up right where you left off. In-progress drafts and completed dashboards are securely preserved in local storage.
+            Pick up right where you left off. Your in-progress drafts and completed dashboards are securely isolated inside your workspace.
           </p>
         </div>
 

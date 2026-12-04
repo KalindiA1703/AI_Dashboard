@@ -22,7 +22,7 @@ import {
   detectUnitSuffix,
   type NumberScaleMode,
 } from "../utils/formatters";
-import { API_BASE_URL } from "../config/api";
+import { apiFetch } from "../config/api";
 
 interface DashboardViewProps {
   inspection: InspectionResponse;
@@ -98,7 +98,7 @@ export function DashboardView({
 
   useEffect(() => {
     slicers.forEach((s) => {
-      fetch(`${API_BASE_URL}/api/datasets/${inspection.dataset_id}/columns/${s.column}/values`)
+      apiFetch(`/api/datasets/${inspection.dataset_id}/columns/${s.column}/values`)
         .then((res) => (res.ok ? res.json() : null))
         .then((data) => {
           if (data?.unique_values) {
@@ -160,7 +160,7 @@ export function DashboardView({
   const handleSaveProject = async () => {
     setIsSavingProject(true);
     try {
-      const resp = await fetch(`${API_BASE_URL}/api/projects/save`, {
+      const resp = await apiFetch(`/api/projects/save`, {
         method: "POST",
         headers: { "Content-Type": "application/json" },
         body: JSON.stringify({
@@ -211,8 +211,8 @@ export function DashboardView({
   const runCrossFilter = async (filters: ActiveFilter[]) => {
     setIsFiltering(true);
     try {
-      const resp = await fetch(
-        `${API_BASE_URL}/api/datasets/${inspection.dataset_id}/dashboard/filter`,
+      const resp = await apiFetch(
+        `/api/datasets/${inspection.dataset_id}/dashboard/filter`,
         {
           method: "POST",
           headers: { "Content-Type": "application/json" },
@@ -405,8 +405,8 @@ export function DashboardView({
     };
 
     try {
-      const resp = await fetch(
-        `${API_BASE_URL}/api/datasets/${inspection.dataset_id}/editor/interpret`,
+      const resp = await apiFetch(
+        `/api/datasets/${inspection.dataset_id}/editor/interpret`,
         {
           method: "POST",
           headers: { "Content-Type": "application/json" },
@@ -451,7 +451,7 @@ export function DashboardView({
 
     // Persist to backend config if online
     try {
-      await fetch(`${API_BASE_URL}/api/datasets/${inspection.dataset_id}/config`, {
+      await apiFetch(`/api/datasets/${inspection.dataset_id}/config`, {
         method: "POST",
         headers: { "Content-Type": "application/json" },
         body: JSON.stringify({
@@ -484,8 +484,8 @@ export function DashboardView({
   const handleInterpretNewKpi = async () => {
     if (!newKpiQuery.trim()) return;
     try {
-      const resp = await fetch(
-        `${API_BASE_URL}/api/datasets/${inspection.dataset_id}/kpis/interpret`,
+      const resp = await apiFetch(
+        `/api/datasets/${inspection.dataset_id}/kpis/interpret`,
         {
           method: "POST",
           headers: { "Content-Type": "application/json" },
@@ -511,8 +511,8 @@ export function DashboardView({
         precision: newKpiProposal.precision || 0,
       };
 
-      const calcResp = await fetch(
-        `${API_BASE_URL}/api/datasets/${inspection.dataset_id}/kpis/calculate`,
+      const calcResp = await apiFetch(
+        `/api/datasets/${inspection.dataset_id}/kpis/calculate`,
         {
           method: "POST",
           headers: { "Content-Type": "application/json" },
@@ -572,8 +572,8 @@ export function DashboardView({
   const handleRecommendNewChart = async () => {
     if (newChartFields.length === 0) return;
     try {
-      const resp = await fetch(
-        `${API_BASE_URL}/api/datasets/${inspection.dataset_id}/charts/recommend`,
+      const resp = await apiFetch(
+        `/api/datasets/${inspection.dataset_id}/charts/recommend`,
         {
           method: "POST",
           headers: { "Content-Type": "application/json" },
@@ -748,8 +748,8 @@ export function DashboardView({
     setIsGeneratingReport(true);
     setReportError(null);
     try {
-      const resp = await fetch(
-        `${API_BASE_URL}/api/datasets/${inspection.dataset_id}/report/generate`,
+      const resp = await apiFetch(
+        `/api/datasets/${inspection.dataset_id}/report/generate`,
         {
           method: "POST",
           headers: { "Content-Type": "application/json" },

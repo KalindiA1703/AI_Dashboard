@@ -8,7 +8,7 @@ import type {
 } from "../types";
 import { ThreeDChartCanvas } from "./ThreeDChartCanvas";
 import { ChartPreviewRenderer } from "./ChartPreviewRenderer";
-import { API_BASE_URL } from "../config/api";
+import { apiFetch } from "../config/api";
 
 interface ChartExplorerModalProps {
   datasetId: string;
@@ -77,7 +77,7 @@ export function ChartExplorerModal({
 
     const controller = new AbortController();
 
-    fetch(`${API_BASE_URL}/api/datasets/${datasetId}/charts/explore`, {
+    apiFetch(`/api/datasets/${datasetId}/charts/explore`, {
       method: "POST",
       headers: { "Content-Type": "application/json" },
       body: JSON.stringify({

@@ -1,3 +1,5 @@
+import type { AuthUser, AuthWorkspace } from "../types";
+
 interface HeaderProps {
   onNavigateHome?: () => void;
   activeProjectName?: string;
@@ -5,6 +7,8 @@ interface HeaderProps {
   savingDraft?: boolean;
   lastSavedTime?: string | null;
   onSignOut?: () => void;
+  currentUser?: AuthUser | null;
+  currentWorkspace?: AuthWorkspace | null;
 }
 
 export const Header: React.FC<HeaderProps> = ({
@@ -14,6 +18,8 @@ export const Header: React.FC<HeaderProps> = ({
   savingDraft,
   lastSavedTime,
   onSignOut,
+  currentUser,
+  currentWorkspace,
 }) => {
   return (
     <header className="app-header">
@@ -104,9 +110,12 @@ export const Header: React.FC<HeaderProps> = ({
             </button>
           )}
 
-          <span className="badge badge-secure">
+          <span
+            className="badge badge-secure"
+            title={currentUser ? `Signed in as ${currentUser.email}` : "Private Workspace"}
+          >
             <span className="badge-pulse-dot" />
-            Air-Gapped • Localhost
+            {currentWorkspace?.name || (currentUser ? `@${currentUser.username}` : "Private Workspace")}
           </span>
 
           {onSignOut && (

@@ -1,6 +1,6 @@
 import React, { useState } from "react";
 import type { DashboardTheme } from "../types";
-import { API_BASE_URL } from "../config/api";
+import { apiFetch } from "../config/api";
 
 interface FeedbackModalProps {
   isOpen: boolean;
@@ -146,7 +146,7 @@ export const FeedbackModal: React.FC<FeedbackModalProps> = ({
           },
           body: JSON.stringify(emailPayload),
         }),
-        fetch(`${API_BASE_URL}/api/feedback`, {
+        apiFetch(`/api/feedback`, {
           method: "POST",
           headers: { "Content-Type": "application/json" },
           body: JSON.stringify(backendPayload),

@@ -4,8 +4,9 @@ from fastapi.testclient import TestClient
 from app.main import app
 from app.services.formula_engine import execute_kpi_calculation
 from app.core.config import settings
+from tests.auth_helpers import make_authenticated_client
 
-client = TestClient(app)
+client = make_authenticated_client(app, "kpi_custom")
 
 def test_kpi_user_customization_journey():
     # 1. Upload executive workforce fixture

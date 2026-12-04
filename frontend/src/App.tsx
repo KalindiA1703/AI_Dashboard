@@ -1,4 +1,4 @@
-import { useState } from "react";
+import { useState, useEffect } from "react";
 import { Header } from "./components/Header";
 import { UploadZone } from "./components/UploadZone";
 import { InspectionView } from "./components/InspectionView";
@@ -9,14 +9,24 @@ import { DashboardView } from "./components/DashboardView";
 import { RecentProjectsView } from "./components/RecentProjectsView";
 import { LandingPage } from "./components/LandingPage";
 import { LoginPage } from "./components/LoginPage";
-import type { InspectionResponse, DashboardTheme, DashboardConfigState, SavedProject } from "./types";
-import { API_BASE_URL } from "./config/api";
+import type {
+  AuthResponse,
+  AuthUser,
+  AuthWorkspace,
+  InspectionResponse,
+  DashboardTheme,
+  DashboardConfigState,
+  SavedProject,
+} from "./types";
+import { apiFetch, clearAuthToken, getAuthToken } from "./config/api";
 
 export function App() {
-  const [isAuthenticated, setIsAuthenticated] = useState<boolean>(
-    () => localStorage.getItem("analytics_v4_auth") === "true"
-  );
+  const [isAuthenticated, setIsAuthenticated] = useState<boolean>(false);
+  const [authChecking, setAuthChecking] = useState<boolean>(true);
+  const [currentUser, setCurrentUser] = useState<AuthUser | null>(null);
+  const [currentWorkspace, setCurrentWorkspace] = useState<AuthWorkspace | null>(null);
   const [publicView, setPublicView] = useState<"landing" | "login">("landing");
+  const [authMode, setAuthMode] = useState<"login" | "signup">("login");
   const [selectedPlan, setSelectedPlan] = useState<string | null>(null);
 
   const [inspectionData, setInspectionData] = useState<InspectionResponse | null>(null);
@@ -50,6 +60,64 @@ export function App() {
       chartColors: ["#6366F1", "#10B981", "#38BDF8", "#F59E0B", "#EC4899", "#8B5CF6"],
     },
   };
+
+  const resetWorkspaceState = () => {
+    setInspectionData(null);
+    setAppStage("upload");
+    setSelectedTheme(null);
+    setDashboardConfig(null);
+    setLastSavedTime(null);
+    setIsPresentationMode(false);
+  };
+
+  useEffect(() => {
+    let active = true;
+    const verifySession = async () => {
+      if (!getAuthToken()) {
+        if (active) {
+          setIsAuthenticated(false);
+          setAuthChecking(false);
+        }
+        return;
+      }
+      try {
+        const resp = await apiFetch("/api/auth/me");
+        if (resp.ok && active) {
+          const data = await resp.json();
+          setCurrentUser(data.user);
+          setCurrentWorkspace(data.workspace);
+          setIsAuthenticated(true);
+        } else if (active) {
+          clearAuthToken();
+          setIsAuthenticated(false);
+        }
+      } catch {
+        if (active) {
+          setIsAuthenticated(false);
+        }
+      } finally {
+        if (active) {
+          setAuthChecking(false);
+        }
+      }
+    };
+    verifySession();
+
+    const onUnauthorized = () => {
+      clearAuthToken();
+      setCurrentUser(null);
+      setCurrentWorkspace(null);
+      setIsAuthenticated(false);
+      resetWorkspaceState();
+      setAuthMode("login");
+      setPublicView("login");
+    };
+    window.addEventListener("analytics-unauthorized", onUnauthorized);
+    return () => {
+      active = false;
+      window.removeEventListener("analytics-unauthorized", onUnauthorized);
+    };
+  }, []);
 
   const showToast = (msg: string) => {
     setToastMessage(msg);
@@ -99,7 +167,7 @@ export function App() {
         dashboard_config: activeConfig,
       };
 
-      const resp = await fetch(`${API_BASE_URL}/api/projects/save`, {
+      const resp = await apiFetch(`/api/projects/save`, {
         method: "POST",
         headers: { "Content-Type": "application/json" },
         body: JSON.stringify(payload),
@@ -126,7 +194,7 @@ export function App() {
   const handleResumeProject = async (project: SavedProject) => {
     try {
       // Fetch full project state to ensure complete data
-      const resp = await fetch(`${API_BASE_URL}/api/projects/${project.project_id}`);
+      const resp = await apiFetch(`/api/projects/${project.project_id}`);
       let fullProject = project;
       if (resp.ok) {
         fullProject = await resp.json();
@@ -172,7 +240,7 @@ export function App() {
     setAppStage("inspection");
     // Register initial draft
     setTimeout(() => {
-      fetch(`${API_BASE_URL}/api/projects/save`, {
+      apiFetch(`/api/projects/save`, {
         method: "POST",
         headers: { "Content-Type": "application/json" },
         body: JSON.stringify({
@@ -230,31 +298,50 @@ export function App() {
     handleSaveDraft(false, "dashboard_config", undefined, { theme, config: updatedConfig });
   };
 
-  const handleSignOut = () => {
-    localStorage.removeItem("analytics_v4_auth");
+  const handleSignOut = async () => {
+    try {
+      await apiFetch("/api/auth/logout", { method: "POST" });
+    } catch {
+      // Non-blocking
+    }
+    clearAuthToken();
+    setCurrentUser(null);
+    setCurrentWorkspace(null);
     setIsAuthenticated(false);
+    resetWorkspaceState();
     setPublicView("landing");
-    setIsPresentationMode(false);
   };
+
+  if (authChecking) {
+    return (
+      <div style={{ minHeight: "100vh", display: "flex", alignItems: "center", justifyContent: "center", color: "var(--text-secondary)" }}>
+        Loading workspace session...
+      </div>
+    );
+  }
 
   if (!isAuthenticated) {
     if (publicView === "login") {
       return (
         <LoginPage
           selectedPlan={selectedPlan}
+          initialMode={authMode}
           onBackToLanding={() => setPublicView("landing")}
-          onLoginSuccess={() => {
-            localStorage.setItem("analytics_v4_auth", "true");
+          onLoginSuccess={(auth: AuthResponse) => {
+            setCurrentUser(auth.user);
+            setCurrentWorkspace(auth.workspace);
             setIsAuthenticated(true);
-            setAppStage("upload");
+            resetWorkspaceState();
+            setRefreshProjectsTrigger((p) => p + 1);
           }}
         />
       );
     }
     return (
       <LandingPage
-        onGoToLogin={(plan) => {
+        onGoToLogin={(plan, mode) => {
           setSelectedPlan(plan || null);
+          setAuthMode(mode || "login");
           setPublicView("login");
         }}
       />
@@ -274,6 +361,8 @@ export function App() {
           savingDraft={savingDraft}
           lastSavedTime={lastSavedTime}
           onSignOut={handleSignOut}
+          currentUser={currentUser}
+          currentWorkspace={currentWorkspace}
         />
       )}
 

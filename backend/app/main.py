@@ -1,19 +1,32 @@
-"""FastAPI backend application (FR-001..005, DL-003, DL-010).
-
-Bound strictly to localhost (127.0.0.1) with CORS restricted to local frontend.
-"""
+"""FastAPI backend application (Multi-User SaaS Architecture with PostgreSQL & Workspace Isolation)."""
 
 from contextlib import asynccontextmanager
 from typing import AsyncGenerator, Optional
-from fastapi import FastAPI, UploadFile, File, Form, HTTPException, status
+from fastapi import Depends, FastAPI, UploadFile, File, Form, HTTPException, Response, status
 from fastapi.middleware.cors import CORSMiddleware
 from fastapi.responses import JSONResponse, StreamingResponse, FileResponse
 import io
 import re
+import uuid
 from pathlib import Path
+from pydantic import BaseModel, Field
 
 from app.core.config import settings
 from app.core.security import SecurityValidationError
+from app.core.auth import (
+    assert_dataset_access,
+    assert_project_access,
+    clear_auth_cookie,
+    get_current_user,
+    set_auth_cookie,
+)
+from app.services.auth_service import (
+    AuthError,
+    AuthenticatedUser,
+    authenticate_user,
+    create_access_token,
+    register_user,
+)
 from app.services.ingestion import IngestionService, IngestionLimitExceededError, DataFormatError
 from app.services.decimal_check import ExcessDecimalPrecisionError
 from app.services.storage import StorageEngine
@@ -34,12 +47,12 @@ async def lifespan(app: FastAPI) -> AsyncGenerator[None, None]:
 
 app = FastAPI(
     title="AI-Guided Analytics Platform API",
-    version="1.0.0",
+    version="4.0.0",
     lifespan=lifespan,
     default_response_class=SafeJSONResponse
 )
 
-# DL-010: Restrict CORS to localhost and deployed frontend environments
+# Restrict CORS to configured origins and deployed frontend environments
 app.add_middleware(
     CORSMiddleware,
     allow_origins=settings.CORS_ORIGINS,
@@ -51,15 +64,106 @@ app.add_middleware(
 
 ingestion_service = IngestionService()
 
+
+class SignUpRequest(BaseModel):
+    email: str = Field(..., min_length=3, max_length=254)
+    username: str = Field(..., min_length=3, max_length=32)
+    password: str = Field(..., min_length=8, max_length=256)
+    full_name: str = Field(default="", max_length=120)
+    plan_tier: str = Field(default="free", max_length=64)
+
+
+class LoginRequest(BaseModel):
+    identifier: str = Field(..., min_length=1, max_length=254)
+    password: str = Field(..., min_length=1, max_length=256)
+
+
+def _auth_payload(user: AuthenticatedUser, token: str) -> dict:
+    return {
+        "access_token": token,
+        "token_type": "bearer",
+        "user": {
+            "id": user.user_id,
+            "email": user.email,
+            "username": user.username,
+            "full_name": user.full_name,
+            "plan_tier": user.plan_tier,
+        },
+        "workspace": {
+            "id": user.workspace_id,
+            "name": user.workspace_name,
+        },
+    }
+
+
 @app.get("/api/health")
 def health_check():
-    """Health check endpoint confirming localhost server operation."""
+    """Health check endpoint reporting server status and active database engine."""
     return {
         "status": "healthy",
         "host": settings.HOST,
         "port": settings.PORT,
-        "max_upload_mb": settings.MAX_UPLOAD_BYTES // (1024 * 1024)
+        "database": "postgresql" if settings.is_postgres else "sqlite",
+        "max_upload_mb": settings.MAX_UPLOAD_BYTES // (1024 * 1024),
     }
+
+
+@app.post("/api/auth/signup", status_code=status.HTTP_201_CREATED)
+def signup_endpoint(req: SignUpRequest, response: Response):
+    """Create a new user account and isolated personal workspace."""
+    try:
+        user = register_user(
+            email=req.email,
+            username=req.username,
+            password=req.password,
+            full_name=req.full_name,
+            plan_tier=req.plan_tier,
+        )
+    except AuthError as e:
+        raise HTTPException(status_code=e.status_code, detail=e.message)
+
+    token = create_access_token(user.user_id, user.workspace_id)
+    set_auth_cookie(response, token)
+    return _auth_payload(user, token)
+
+
+@app.post("/api/auth/login")
+def login_endpoint(req: LoginRequest, response: Response):
+    """Authenticate an existing user by email or username and password."""
+    try:
+        user = authenticate_user(identifier=req.identifier, password=req.password)
+    except AuthError as e:
+        raise HTTPException(status_code=e.status_code, detail=e.message)
+
+    token = create_access_token(user.user_id, user.workspace_id)
+    set_auth_cookie(response, token)
+    return _auth_payload(user, token)
+
+
+@app.post("/api/auth/logout")
+def logout_endpoint(response: Response):
+    """Clear the authenticated session cookie."""
+    clear_auth_cookie(response)
+    return {"status": "logged_out"}
+
+
+@app.get("/api/auth/me")
+def auth_me_endpoint(current_user: AuthenticatedUser = Depends(get_current_user)):
+    """Return the authenticated user's profile and active workspace."""
+    return {
+        "user": {
+            "id": current_user.user_id,
+            "email": current_user.email,
+            "username": current_user.username,
+            "full_name": current_user.full_name,
+            "plan_tier": current_user.plan_tier,
+        },
+        "workspace": {
+            "id": current_user.workspace_id,
+            "name": current_user.workspace_name,
+        },
+    }
+
 
 @app.post("/api/datasets/upload")
 async def upload_dataset(
@@ -68,16 +172,13 @@ async def upload_dataset(
     sheet_name: str = Form(None),
     header_row: Optional[int] = Form(None),
     analysis_mode: str = Form("auto"),
+    current_user: AuthenticatedUser = Depends(get_current_user),
 ):
-    """Upload dataset with strict streaming limit, magic bytes check, and inspection."""
+    """Upload dataset with strict streaming limit, magic bytes check, and workspace isolation."""
     display_name = dataset_name or file.filename or "Untitled Dataset"
-    
-    # Generator for streaming chunks
-    async def chunk_generator():
-        while chunk := await file.read(65536):
-            yield chunk
+    preset_dataset_id = str(uuid.uuid4())
 
-    # 1. Stream and save to original/
+    # 1. Stream and save to workspace-isolated original/
     try:
         chunks = []
         while chunk := await file.read(65536):
@@ -86,7 +187,9 @@ async def upload_dataset(
         original_path, original_hash, bytes_written = ingestion_service.stream_and_save_upload(
             stream_chunks=chunks,
             filename=file.filename or "upload.csv",
-            content_length=file.size
+            content_length=file.size,
+            workspace_id=current_user.workspace_id,
+            dataset_id=preset_dataset_id,
         )
     except IngestionLimitExceededError as e:
         raise HTTPException(
@@ -112,6 +215,9 @@ async def upload_dataset(
             sheet_name=sheet_name,
             header_row=header_row,
             requested_mode=analysis_mode,
+            workspace_id=current_user.workspace_id,
+            owner_user_id=current_user.user_id,
+            preset_dataset_id=preset_dataset_id,
         )
         return SafeJSONResponse(status_code=status.HTTP_201_CREATED, content=sanitize_for_json(inspection))
     except ExcessDecimalPrecisionError as e:
@@ -162,18 +268,32 @@ class CleaningApplyRequest(BaseModel):
     params: Dict[str, Any] = Field(default_factory=dict)
     approved: bool = False
 
-def get_dataset_inspection_dict(dataset_id: str) -> Dict[str, Any]:
+def _require_dataset_workspace_paths(
+    dataset_id: str,
+    current_user: AuthenticatedUser,
+) -> tuple[Dict[str, Any], Dict[str, Path]]:
+    """Verify dataset ownership and return (dataset_row, isolated_paths)."""
+    ds_row = assert_dataset_access(dataset_id, current_user)
+    ds_paths = StorageEngine().get_dataset_paths(dataset_id, workspace_id=current_user.workspace_id)
+    if not ds_paths["working_file"].exists():
+        raise HTTPException(status_code=404, detail="Dataset working file not found.")
+    return ds_row, ds_paths
+
+
+def get_dataset_inspection_dict(
+    dataset_id: str,
+    workspace_id: Optional[str] = None,
+) -> Dict[str, Any]:
     """Helper to compute inspection dictionary for current working dataset."""
-    working_file = settings.DATA_PATH / f"working_{dataset_id}.parquet"
+    storage = StorageEngine()
+    ds_row = storage.get_dataset_record(dataset_id)
+    if not ds_row:
+        raise HTTPException(status_code=404, detail="Dataset metadata not found.")
+
+    ds_paths = storage.get_dataset_paths(dataset_id, workspace_id=workspace_id or ds_row.get("workspace_id"))
+    working_file = ds_paths["working_file"]
     if not working_file.exists():
         raise HTTPException(status_code=404, detail="Dataset working file not found.")
-
-    storage = StorageEngine()
-    with storage._get_connection() as conn:
-        cur = conn.execute("SELECT * FROM datasets WHERE id = ?", (dataset_id,))
-        ds_row = cur.fetchone()
-        if not ds_row:
-            raise HTTPException(status_code=404, detail="Dataset metadata not found.")
 
     df = pd.read_parquet(working_file)
     row_count = len(df)
@@ -258,22 +378,30 @@ class DatasetReparseRequest(BaseModel):
     analysis_mode: str = "auto"
 
 @app.post("/api/datasets/{dataset_id}/mode")
-def set_dataset_analysis_mode(dataset_id: str, req: DatasetModeRequest):
+def set_dataset_analysis_mode(
+    dataset_id: str,
+    req: DatasetModeRequest,
+    current_user: AuthenticatedUser = Depends(get_current_user),
+):
     """Switch active analysis mode between 'standard' and 'advanced'."""
+    assert_dataset_access(dataset_id, current_user)
     mode = req.mode.strip().lower()
     if mode not in ("standard", "advanced"):
         raise HTTPException(status_code=400, detail="Mode must be 'standard' or 'advanced'.")
     storage = StorageEngine()
-    with storage._get_connection() as conn:
-        cur = conn.execute("SELECT id FROM datasets WHERE id = ?", (dataset_id,))
-        if not cur.fetchone():
-            raise HTTPException(status_code=404, detail="Dataset metadata not found.")
     storage.update_dataset_mode(dataset_id, mode)
-    return SafeJSONResponse(content=get_dataset_inspection_dict(dataset_id))
+    return SafeJSONResponse(
+        content=get_dataset_inspection_dict(dataset_id, workspace_id=current_user.workspace_id)
+    )
 
 @app.post("/api/datasets/{dataset_id}/reparse")
-def reparse_dataset(dataset_id: str, req: DatasetReparseRequest):
+def reparse_dataset(
+    dataset_id: str,
+    req: DatasetReparseRequest,
+    current_user: AuthenticatedUser = Depends(get_current_user),
+):
     """Re-parse original source file with a different sheet or header row."""
+    assert_dataset_access(dataset_id, current_user)
     try:
         inspection = ingestion_service.reparse_existing_dataset(
             dataset_id=dataset_id,
@@ -288,57 +416,57 @@ def reparse_dataset(dataset_id: str, req: DatasetReparseRequest):
         raise HTTPException(status_code=413, detail=str(e))
 
 @app.get("/api/datasets/{dataset_id}")
-def get_dataset(dataset_id: str):
+def get_dataset(
+    dataset_id: str,
+    current_user: AuthenticatedUser = Depends(get_current_user),
+):
     """Retrieve full inspection metadata for a dataset."""
-    return SafeJSONResponse(content=get_dataset_inspection_dict(dataset_id))
+    assert_dataset_access(dataset_id, current_user)
+    return SafeJSONResponse(
+        content=get_dataset_inspection_dict(dataset_id, workspace_id=current_user.workspace_id)
+    )
 
 @app.get("/api/datasets/{dataset_id}/profile")
 def get_dataset_quality_profile(
     dataset_id: str,
     key_column: Optional[str] = None,
     mode: Optional[str] = None,
+    current_user: AuthenticatedUser = Depends(get_current_user),
 ):
     """Compute and return data quality issues, checks performed, and actionable recommendations."""
-    working_file = settings.DATA_PATH / f"working_{dataset_id}.parquet"
-    if not working_file.exists():
-        raise HTTPException(status_code=404, detail="Dataset working file not found.")
+    ds_row, ds_paths = _require_dataset_workspace_paths(dataset_id, current_user)
+    working_file = ds_paths["working_file"]
 
-    active_mode = mode
-    if not active_mode:
-        storage = StorageEngine()
-        with storage._get_connection() as conn:
-            cur = conn.execute("SELECT analysis_mode FROM datasets WHERE id = ?", (dataset_id,))
-            row = cur.fetchone()
-            if row and "analysis_mode" in row.keys() and row["analysis_mode"]:
-                active_mode = row["analysis_mode"]
-            else:
-                active_mode = "standard"
+    active_mode = mode or ds_row.get("analysis_mode") or "standard"
 
     df = pd.read_parquet(working_file)
     report = get_profiling_report(df, key_column=key_column, mode=active_mode)
     return {"dataset_id": dataset_id, "analysis_mode": active_mode, **report}
 
 @app.get("/api/datasets/{dataset_id}/transform-suggestions")
-def get_dataset_transform_suggestions(dataset_id: str):
+def get_dataset_transform_suggestions(
+    dataset_id: str,
+    current_user: AuthenticatedUser = Depends(get_current_user),
+):
     """Return concise, dataset-aware structural transformation suggestions with Before/After examples."""
-    working_file = settings.DATA_PATH / f"working_{dataset_id}.parquet"
-    if not working_file.exists():
-        raise HTTPException(status_code=404, detail="Dataset working file not found.")
+    _, ds_paths = _require_dataset_workspace_paths(dataset_id, current_user)
 
     from app.services.transform_suggestions import generate_transform_suggestions
 
-    df = pd.read_parquet(working_file)
+    df = pd.read_parquet(ds_paths["working_file"])
     suggestions = generate_transform_suggestions(df)
     return SafeJSONResponse(content={"dataset_id": dataset_id, "suggestions": suggestions})
 
 @app.post("/api/datasets/{dataset_id}/clean/preview")
-def preview_cleaning_operation(dataset_id: str, req: CleaningPreviewRequest):
+def preview_cleaning_operation(
+    dataset_id: str,
+    req: CleaningPreviewRequest,
+    current_user: AuthenticatedUser = Depends(get_current_user),
+):
     """Preview a cleaning transformation without mutating the dataset."""
-    working_file = settings.DATA_PATH / f"working_{dataset_id}.parquet"
-    if not working_file.exists():
-        raise HTTPException(status_code=404, detail="Dataset working file not found.")
+    _, ds_paths = _require_dataset_workspace_paths(dataset_id, current_user)
 
-    df = pd.read_parquet(working_file)
+    df = pd.read_parquet(ds_paths["working_file"])
     try:
         new_df, affected_count, summary = execute_cleaning_action(df, req.action, req.params)
     except CleaningValidationError as e:
@@ -361,7 +489,11 @@ def preview_cleaning_operation(dataset_id: str, req: CleaningPreviewRequest):
     })
 
 @app.post("/api/datasets/{dataset_id}/clean/apply")
-def apply_cleaning_operation(dataset_id: str, req: CleaningApplyRequest):
+def apply_cleaning_operation(
+    dataset_id: str,
+    req: CleaningApplyRequest,
+    current_user: AuthenticatedUser = Depends(get_current_user),
+):
     """Apply a cleaning transformation with explicit user approval and durable checkpointing."""
     if not req.approved:
         raise HTTPException(
@@ -369,30 +501,22 @@ def apply_cleaning_operation(dataset_id: str, req: CleaningApplyRequest):
             detail="Explicit user approval is strictly required to apply a transformation."
         )
 
-    working_file = settings.DATA_PATH / f"working_{dataset_id}.parquet"
-    if not working_file.exists():
-        raise HTTPException(status_code=404, detail="Dataset working file not found.")
-
+    ds_row, ds_paths = _require_dataset_workspace_paths(dataset_id, current_user)
+    working_file = ds_paths["working_file"]
     storage = StorageEngine()
 
-    # Verify dataset status is not locked in RECOVERY_REQUIRED
-    with storage._get_connection() as conn:
-        cur = conn.execute("SELECT status FROM datasets WHERE id = ?", (dataset_id,))
-        row = cur.fetchone()
-        if not row:
-            raise HTTPException(status_code=404, detail="Dataset record not found.")
-        if row["status"] == "RECOVERY_REQUIRED":
-            raise HTTPException(
-                status_code=status.HTTP_423_LOCKED,
-                detail="Dataset is locked in RECOVERY_REQUIRED status. No modifications permitted."
-            )
+    if ds_row.get("status") == "RECOVERY_REQUIRED":
+        raise HTTPException(
+            status_code=status.HTTP_423_LOCKED,
+            detail="Dataset is locked in RECOVERY_REQUIRED status. No modifications permitted."
+        )
 
     df = pd.read_parquet(working_file)
     curr_state, curr_epoch = storage.get_dataset_active_state(dataset_id)
     next_state = curr_state + 1
     h_before = compute_file_sha256(working_file)
 
-    # 1. Stage 1: Commit intent to SQLite with action and parameters
+    # 1. Stage 1: Commit intent to DB with action and parameters
     op_id = f"op_clean_{uuid.uuid4().hex[:8]}"
     storage.stage_operation_stage_1(
         op_id=op_id,
@@ -430,12 +554,13 @@ def apply_cleaning_operation(dataset_id: str, req: CleaningApplyRequest):
     os.replace(str(tmp_working), str(working_file))
     flush_file(working_file)
 
-    # 5. Create durable checkpoint snapshot for the new state
-    cp_filename, cp_hash, cp_size = storage.create_checkpoint(
+    # 5. Create durable checkpoint snapshot for the new state inside isolated workspace dir
+    storage.create_checkpoint(
         dataset_id=dataset_id,
         state_index=next_state,
         epoch_index=curr_epoch,
-        source_path=working_file
+        source_path=working_file,
+        checkpoints_dir=ds_paths["checkpoints_dir"],
     )
 
     # 6. Mark operation APPLIED with affected row count and summary
@@ -446,53 +571,63 @@ def apply_cleaning_operation(dataset_id: str, req: CleaningApplyRequest):
         )
 
     # Return updated dataset inspection
-    updated_inspection = get_dataset_inspection_dict(dataset_id)
+    updated_inspection = get_dataset_inspection_dict(
+        dataset_id, workspace_id=current_user.workspace_id
+    )
     updated_inspection["operation_summary"] = summary
     updated_inspection["affected_row_count"] = affected_count
 
     return SafeJSONResponse(status_code=status.HTTP_200_OK, content=updated_inspection)
 
 @app.post("/api/datasets/{dataset_id}/undo")
-def undo_dataset_operation(dataset_id: str):
+def undo_dataset_operation(
+    dataset_id: str,
+    current_user: AuthenticatedUser = Depends(get_current_user),
+):
     """Revert the working dataset to the previous verified checkpoint."""
-    working_file = settings.DATA_PATH / f"working_{dataset_id}.parquet"
-    if not working_file.exists():
-        raise HTTPException(status_code=404, detail="Dataset working file not found.")
+    _, ds_paths = _require_dataset_workspace_paths(dataset_id, current_user)
+    working_file = ds_paths["working_file"]
 
     storage = StorageEngine()
     try:
-        undo_res = storage.undo_last_operation(dataset_id, working_file)
+        undo_res = storage.undo_last_operation(
+            dataset_id,
+            working_file,
+            checkpoints_dir=ds_paths["checkpoints_dir"],
+        )
     except ValueError as e:
         raise HTTPException(status_code=400, detail=str(e))
     except RuntimeError as e:
         raise HTTPException(status_code=500, detail=str(e))
 
-    updated_inspection = get_dataset_inspection_dict(dataset_id)
+    updated_inspection = get_dataset_inspection_dict(
+        dataset_id, workspace_id=current_user.workspace_id
+    )
     updated_inspection["undo_info"] = undo_res
     return SafeJSONResponse(status_code=status.HTTP_200_OK, content=updated_inspection)
 
 @app.get("/api/datasets/{dataset_id}/history")
-def get_dataset_history(dataset_id: str):
+def get_dataset_history(
+    dataset_id: str,
+    current_user: AuthenticatedUser = Depends(get_current_user),
+):
     """Retrieve full audit trail of transformations for a dataset."""
+    assert_dataset_access(dataset_id, current_user)
     storage = StorageEngine()
     history = storage.get_operation_history(dataset_id)
     return {"dataset_id": dataset_id, "history": history}
 
 @app.get("/api/datasets/{dataset_id}/export")
-def export_dataset(dataset_id: str, format: str = "xlsx"):
+def export_dataset(
+    dataset_id: str,
+    format: str = "xlsx",
+    current_user: AuthenticatedUser = Depends(get_current_user),
+):
     """Export the cleaned working dataset as an Excel (.xlsx) or CSV file."""
-    working_file = settings.DATA_PATH / f"working_{dataset_id}.parquet"
-    if not working_file.exists():
-        raise HTTPException(status_code=404, detail="Dataset working file not found.")
-
+    ds_row, ds_paths = _require_dataset_workspace_paths(dataset_id, current_user)
     storage = StorageEngine()
-    with storage._get_connection() as conn:
-        cur = conn.execute("SELECT * FROM datasets WHERE id = ?", (dataset_id,))
-        ds_row = cur.fetchone()
-        if not ds_row:
-            raise HTTPException(status_code=404, detail="Dataset metadata not found.")
 
-    df = pd.read_parquet(working_file)
+    df = pd.read_parquet(ds_paths["working_file"])
     state_index, _ = storage.get_dataset_active_state(dataset_id)
 
     orig_name = Path(ds_row["original_filename"]).stem
@@ -590,41 +725,39 @@ from app.services.project_service import (
 )
 
 @app.get("/api/datasets/{dataset_id}/metadata-profile")
-def get_metadata_profile_endpoint(dataset_id: str):
+def get_metadata_profile_endpoint(
+    dataset_id: str,
+    current_user: AuthenticatedUser = Depends(get_current_user),
+):
     """Retrieve verified metadata profile separating facts, candidate interpretations, and limitations."""
-    working_file = settings.DATA_PATH / f"working_{dataset_id}.parquet"
-    if not working_file.exists():
-        raise HTTPException(status_code=404, detail="Dataset working file not found.")
-    df = pd.read_parquet(working_file)
+    _, ds_paths = _require_dataset_workspace_paths(dataset_id, current_user)
+    df = pd.read_parquet(ds_paths["working_file"])
     profile = generate_metadata_profile(df, dataset_id=dataset_id)
     return profile
 
 @app.post("/api/datasets/{dataset_id}/kpis/interpret")
-def interpret_kpi_endpoint(dataset_id: str, req: KpiInterpretRequest):
+def interpret_kpi_endpoint(
+    dataset_id: str,
+    req: KpiInterpretRequest,
+    current_user: AuthenticatedUser = Depends(get_current_user),
+):
     """Interpret natural language KPI request with spelling tolerance, grain checks, and mode awareness."""
-    working_file = settings.DATA_PATH / f"working_{dataset_id}.parquet"
-    if not working_file.exists():
-        raise HTTPException(status_code=404, detail="Dataset working file not found.")
+    ds_row, ds_paths = _require_dataset_workspace_paths(dataset_id, current_user)
+    active_mode = ds_row.get("analysis_mode") or "standard"
 
-    active_mode = "standard"
-    storage = StorageEngine()
-    with storage._get_connection() as conn:
-        cur = conn.execute("SELECT analysis_mode FROM datasets WHERE id = ?", (dataset_id,))
-        row = cur.fetchone()
-        if row and "analysis_mode" in row.keys() and row["analysis_mode"]:
-            active_mode = row["analysis_mode"]
-
-    df = pd.read_parquet(working_file)
+    df = pd.read_parquet(ds_paths["working_file"])
     proposal = interpret_kpi_request(req.query, df, mode=active_mode)
     return proposal
 
 @app.post("/api/datasets/{dataset_id}/kpis/calculate")
-def calculate_kpi_endpoint(dataset_id: str, req: KpiCalculateRequest):
+def calculate_kpi_endpoint(
+    dataset_id: str,
+    req: KpiCalculateRequest,
+    current_user: AuthenticatedUser = Depends(get_current_user),
+):
     """Execute approved formula specification deterministically, or return preview if preview=True."""
-    working_file = settings.DATA_PATH / f"working_{dataset_id}.parquet"
-    if not working_file.exists():
-        raise HTTPException(status_code=404, detail="Dataset working file not found.")
-    df = pd.read_parquet(working_file)
+    _, ds_paths = _require_dataset_workspace_paths(dataset_id, current_user)
+    df = pd.read_parquet(ds_paths["working_file"])
     try:
         result = execute_kpi_calculation(df, req.formula_spec, approved=req.approved, preview=req.preview)
         return result
@@ -634,32 +767,37 @@ def calculate_kpi_endpoint(dataset_id: str, req: KpiCalculateRequest):
         raise HTTPException(status_code=500, detail=f"Calculation failed: {e}")
 
 @app.post("/api/datasets/{dataset_id}/charts/recommend")
-def recommend_chart_endpoint(dataset_id: str, req: ChartRecommendRequest):
+def recommend_chart_endpoint(
+    dataset_id: str,
+    req: ChartRecommendRequest,
+    current_user: AuthenticatedUser = Depends(get_current_user),
+):
     """Recommend best chart type based on selected fields with aggregated preview data."""
-    working_file = settings.DATA_PATH / f"working_{dataset_id}.parquet"
-    if not working_file.exists():
-        raise HTTPException(status_code=404, detail="Dataset working file not found.")
-    df = pd.read_parquet(working_file)
+    _, ds_paths = _require_dataset_workspace_paths(dataset_id, current_user)
+    df = pd.read_parquet(ds_paths["working_file"])
     recommendation = recommend_chart_configuration(df, req.selected_fields)
     return recommendation
 
 @app.get("/api/datasets/{dataset_id}/slicers/candidates")
-def get_slicers_endpoint(dataset_id: str):
+def get_slicers_endpoint(
+    dataset_id: str,
+    current_user: AuthenticatedUser = Depends(get_current_user),
+):
     """Retrieve candidate slicer fields with distinct values and control types."""
-    working_file = settings.DATA_PATH / f"working_{dataset_id}.parquet"
-    if not working_file.exists():
-        raise HTTPException(status_code=404, detail="Dataset working file not found.")
-    df = pd.read_parquet(working_file)
+    _, ds_paths = _require_dataset_workspace_paths(dataset_id, current_user)
+    df = pd.read_parquet(ds_paths["working_file"])
     slicers = discover_candidate_slicers(df)
     return {"dataset_id": dataset_id, "candidates": slicers}
 
 @app.get("/api/datasets/{dataset_id}/columns/{column_name}/values")
-def get_column_values_endpoint(dataset_id: str, column_name: str):
+def get_column_values_endpoint(
+    dataset_id: str,
+    column_name: str,
+    current_user: AuthenticatedUser = Depends(get_current_user),
+):
     """Retrieve distinct unique values for a column to populate filter selectors."""
-    working_file = settings.DATA_PATH / f"working_{dataset_id}.parquet"
-    if not working_file.exists():
-        raise HTTPException(status_code=404, detail="Dataset working file not found.")
-    df = pd.read_parquet(working_file)
+    _, ds_paths = _require_dataset_workspace_paths(dataset_id, current_user)
+    df = pd.read_parquet(ds_paths["working_file"])
     if column_name not in df.columns:
         raise HTTPException(status_code=404, detail=f"Column '{column_name}' not found.")
     unique_vals = [str(x) for x in df[column_name].dropna().unique().tolist()]
@@ -673,25 +811,28 @@ def get_column_values_endpoint(dataset_id: str, column_name: str):
 
 
 @app.get("/api/datasets/{dataset_id}/config")
-def get_dashboard_config_endpoint(dataset_id: str):
-    """Load persisted dashboard configuration from SQLite with validation report."""
-    working_file = settings.DATA_PATH / f"working_{dataset_id}.parquet"
-    if not working_file.exists():
-        raise HTTPException(status_code=404, detail="Dataset working file not found.")
+def get_dashboard_config_endpoint(
+    dataset_id: str,
+    current_user: AuthenticatedUser = Depends(get_current_user),
+):
+    """Load persisted dashboard configuration with validation report."""
+    _, ds_paths = _require_dataset_workspace_paths(dataset_id, current_user)
     saved = load_dashboard_configuration(dataset_id)
     if not saved:
         return {"status": "none", "config": None}
-    df = pd.read_parquet(working_file)
+    df = pd.read_parquet(ds_paths["working_file"])
     val_report = validate_dashboard_configuration(df, saved)
     return {"status": "loaded", "config": saved, "validation": val_report}
 
 @app.post("/api/datasets/{dataset_id}/config")
-def save_dashboard_config_endpoint(dataset_id: str, req: DashboardConfigSaveRequest):
-    """Persist and validate dashboard configuration in SQLite."""
-    working_file = settings.DATA_PATH / f"working_{dataset_id}.parquet"
-    if not working_file.exists():
-        raise HTTPException(status_code=404, detail="Dataset working file not found.")
-    df = pd.read_parquet(working_file)
+def save_dashboard_config_endpoint(
+    dataset_id: str,
+    req: DashboardConfigSaveRequest,
+    current_user: AuthenticatedUser = Depends(get_current_user),
+):
+    """Persist and validate dashboard configuration."""
+    _, ds_paths = _require_dataset_workspace_paths(dataset_id, current_user)
+    df = pd.read_parquet(ds_paths["working_file"])
     storage = StorageEngine()
     state_index, _ = storage.get_dataset_active_state(dataset_id)
 
@@ -705,62 +846,88 @@ def save_dashboard_config_endpoint(dataset_id: str, req: DashboardConfigSaveRequ
         "theme_id": req.theme_id
     }
     val_report = validate_dashboard_configuration(df, config_dict)
-    save_res = save_dashboard_configuration(dataset_id, state_index, req.theme_id, config_dict)
+    save_res = save_dashboard_configuration(
+        dataset_id,
+        state_index,
+        req.theme_id,
+        config_dict,
+        workspace_id=current_user.workspace_id,
+        owner_user_id=current_user.user_id,
+    )
     return {"save_status": save_res, "validation": val_report}
 
 @app.get("/api/datasets/{dataset_id}/titles/suggestions")
-def get_dashboard_title_suggestions_endpoint(dataset_id: str):
+def get_dashboard_title_suggestions_endpoint(
+    dataset_id: str,
+    current_user: AuthenticatedUser = Depends(get_current_user),
+):
     """Suggest 2-3 relevant dashboard titles grounded in dataset metadata."""
-    working_file = settings.DATA_PATH / f"working_{dataset_id}.parquet"
-    if not working_file.exists():
-        raise HTTPException(status_code=404, detail="Dataset working file not found.")
-    df = pd.read_parquet(working_file)
-    storage = StorageEngine()
-    dataset_name = ""
-    with storage._get_connection() as conn:
-        cur = conn.execute("SELECT name FROM datasets WHERE id = ?", (dataset_id,))
-        row = cur.fetchone()
-        if row:
-            dataset_name = row["name"]
+    ds_row, ds_paths = _require_dataset_workspace_paths(dataset_id, current_user)
+    df = pd.read_parquet(ds_paths["working_file"])
+    dataset_name = ds_row.get("name") or ""
     suggestions = suggest_dashboard_titles(df, dataset_name=dataset_name)
     return {"dataset_id": dataset_id, "suggestions": suggestions}
 
 @app.post("/api/datasets/{dataset_id}/kpis/titles")
-def get_kpi_title_suggestions_endpoint(dataset_id: str, req: KpiTitleSuggestRequest):
+def get_kpi_title_suggestions_endpoint(
+    dataset_id: str,
+    req: KpiTitleSuggestRequest,
+    current_user: AuthenticatedUser = Depends(get_current_user),
+):
     """Suggest professional display names for a requested KPI."""
+    assert_dataset_access(dataset_id, current_user)
     suggestions = suggest_kpi_display_names(req.kpi_query, req.definition_type or "")
     return {"kpi_query": req.kpi_query, "suggestions": suggestions}
 
 @app.post("/api/datasets/{dataset_id}/charts/titles")
-def get_chart_title_suggestions_endpoint(dataset_id: str, req: ChartTitleSuggestRequest):
+def get_chart_title_suggestions_endpoint(
+    dataset_id: str,
+    req: ChartTitleSuggestRequest,
+    current_user: AuthenticatedUser = Depends(get_current_user),
+):
     """Suggest relevant chart titles tailored to selected dimensions and measures."""
+    assert_dataset_access(dataset_id, current_user)
     suggestions = suggest_chart_titles(req.selected_fields, req.recommended_type or "bar")
     return {"selected_fields": req.selected_fields, "suggestions": suggestions}
 
 @app.post("/api/datasets/{dataset_id}/logo")
-async def upload_logo_endpoint(dataset_id: str, file: UploadFile = File(...)):
+async def upload_logo_endpoint(
+    dataset_id: str,
+    file: UploadFile = File(...),
+    current_user: AuthenticatedUser = Depends(get_current_user),
+):
     """Upload and validate company logo for dashboard."""
+    assert_dataset_access(dataset_id, current_user)
     content = await file.read()
     res = save_uploaded_logo(
         dataset_id=dataset_id,
         file_bytes=content,
         filename=file.filename or "logo.png",
-        content_type=file.content_type or "image/png"
+        content_type=file.content_type or "image/png",
+        workspace_id=current_user.workspace_id,
     )
     return res
 
 @app.get("/api/datasets/{dataset_id}/logo")
-def get_logo_endpoint(dataset_id: str):
-    """Serve company logo from local storage."""
-    logo_path = get_logo_file(dataset_id)
+def get_logo_endpoint(
+    dataset_id: str,
+    current_user: AuthenticatedUser = Depends(get_current_user),
+):
+    """Serve company logo from isolated workspace storage."""
+    assert_dataset_access(dataset_id, current_user)
+    logo_path = get_logo_file(dataset_id, workspace_id=current_user.workspace_id)
     if not logo_path or not logo_path.exists():
         raise HTTPException(status_code=404, detail="Logo not found.")
     return FileResponse(path=logo_path)
 
 @app.delete("/api/datasets/{dataset_id}/logo")
-def delete_logo_endpoint(dataset_id: str):
-    """Remove company logo from local storage."""
-    deleted = delete_logo_file(dataset_id)
+def delete_logo_endpoint(
+    dataset_id: str,
+    current_user: AuthenticatedUser = Depends(get_current_user),
+):
+    """Remove company logo from isolated workspace storage."""
+    assert_dataset_access(dataset_id, current_user)
+    deleted = delete_logo_file(dataset_id, workspace_id=current_user.workspace_id)
     return {"status": "deleted" if deleted else "not_found", "dataset_id": dataset_id}
 
 # Final Milestone Runtime Models & Endpoints
@@ -787,12 +954,14 @@ class EditorInterpretRequest(BaseModel):
     image_data: Optional[str] = None
 
 @app.post("/api/datasets/{dataset_id}/dashboard/filter")
-def cross_filter_dashboard_endpoint(dataset_id: str, req: DashboardCrossFilterRequest):
+def cross_filter_dashboard_endpoint(
+    dataset_id: str,
+    req: DashboardCrossFilterRequest,
+    current_user: AuthenticatedUser = Depends(get_current_user),
+):
     """Execute authoritative cross-filtering and metric reconciliation across all visuals."""
-    working_file = settings.DATA_PATH / f"working_{dataset_id}.parquet"
-    if not working_file.exists():
-        raise HTTPException(status_code=404, detail="Dataset working file not found.")
-    df = pd.read_parquet(working_file)
+    _, ds_paths = _require_dataset_workspace_paths(dataset_id, current_user)
+    df = pd.read_parquet(ds_paths["working_file"])
     result = execute_dashboard_cross_filter(
         df=df,
         active_filters=req.filters,
@@ -802,19 +971,20 @@ def cross_filter_dashboard_endpoint(dataset_id: str, req: DashboardCrossFilterRe
     return result
 
 @app.post("/api/datasets/{dataset_id}/report/generate")
-def generate_report_endpoint(dataset_id: str, req: ReportGenerateRequest):
+def generate_report_endpoint(
+    dataset_id: str,
+    req: ReportGenerateRequest,
+    current_user: AuthenticatedUser = Depends(get_current_user),
+):
     """Generate deterministic, evidence-based executive analysis story and presentation report."""
-    working_file = settings.DATA_PATH / f"working_{dataset_id}.parquet"
-    if not working_file.exists():
-        raise HTTPException(status_code=404, detail="Dataset working file not found.")
-    df = pd.read_parquet(working_file)
-    
+    _, ds_paths = _require_dataset_workspace_paths(dataset_id, current_user)
+    df = pd.read_parquet(ds_paths["working_file"])
+
     total_unfiltered_rows = len(df)
     kpi_slots_to_use = req.kpi_slots
     chart_slots_to_use = req.chart_slots
     filter_summaries = []
 
-    # If filtered scope, dynamically recalculate KPIs and charts on the active filter intersection
     if req.scope == "filtered" and req.filters:
         from app.services.dashboard_runtime import apply_dashboard_filters, execute_dashboard_cross_filter
         runtime_res = execute_dashboard_cross_filter(df, req.filters, req.kpi_slots, req.chart_slots)
@@ -837,8 +1007,13 @@ def generate_report_endpoint(dataset_id: str, req: ReportGenerateRequest):
     return report
 
 @app.post("/api/datasets/{dataset_id}/editor/interpret")
-def interpret_editor_prompt_endpoint(dataset_id: str, req: EditorInterpretRequest):
+def interpret_editor_prompt_endpoint(
+    dataset_id: str,
+    req: EditorInterpretRequest,
+    current_user: AuthenticatedUser = Depends(get_current_user),
+):
     """Parse natural language presentation request and generate proposed layout changes with diff."""
+    assert_dataset_access(dataset_id, current_user)
     result = interpret_editor_prompt(
         prompt=req.prompt,
         current_config=req.current_config,
@@ -847,45 +1022,65 @@ def interpret_editor_prompt_endpoint(dataset_id: str, req: EditorInterpretReques
     return result
 
 @app.post("/api/projects/save")
-def save_project_endpoint(req: ProjectSaveRequest):
-    """Save or update a project draft or completed dashboard."""
+def save_project_endpoint(
+    req: ProjectSaveRequest,
+    current_user: AuthenticatedUser = Depends(get_current_user),
+):
+    """Save or update a project draft or completed dashboard inside the authenticated workspace."""
+    assert_dataset_access(req.dataset_id, current_user)
     project_id = req.project_id or req.dataset_id
-    res = save_project_state(
-        project_id=project_id,
-        name=req.name,
-        dataset_id=req.dataset_id,
-        stage=req.stage,
-        status=req.status,
-        config_substep=req.config_substep,
-        theme_id=req.theme_id,
-        row_count=req.row_count,
-        column_count=req.column_count,
-        original_filename=req.original_filename,
-        project_data={
-            "inspection_data": req.inspection_data,
-            "dashboard_config": req.dashboard_config
-        }
-    )
+    try:
+        res = save_project_state(
+            project_id=project_id,
+            name=req.name,
+            dataset_id=req.dataset_id,
+            stage=req.stage,
+            status=req.status,
+            config_substep=req.config_substep,
+            theme_id=req.theme_id,
+            row_count=req.row_count,
+            column_count=req.column_count,
+            original_filename=req.original_filename,
+            project_data={
+                "inspection_data": req.inspection_data,
+                "dashboard_config": req.dashboard_config
+            },
+            workspace_id=current_user.workspace_id,
+            owner_user_id=current_user.user_id,
+        )
+    except PermissionError as e:
+        raise HTTPException(status_code=status.HTTP_403_FORBIDDEN, detail=str(e))
     return res
 
 @app.get("/api/projects/recent")
-def list_recent_projects_endpoint(limit: int = 20):
-    """Retrieve recent projects (drafts and completed) ordered by most recently updated."""
-    projects = list_recent_projects(limit=limit)
+def list_recent_projects_endpoint(
+    limit: int = 20,
+    current_user: AuthenticatedUser = Depends(get_current_user),
+):
+    """Retrieve recent projects scoped strictly to the authenticated user's workspace."""
+    projects = list_recent_projects(limit=limit, workspace_id=current_user.workspace_id)
     return {"projects": projects, "total": len(projects)}
 
 @app.get("/api/projects/{project_id}")
-def get_project_endpoint(project_id: str):
+def get_project_endpoint(
+    project_id: str,
+    current_user: AuthenticatedUser = Depends(get_current_user),
+):
     """Retrieve full project state for resuming work."""
-    project = get_project_state(project_id)
+    assert_project_access(project_id, current_user)
+    project = get_project_state(project_id, workspace_id=current_user.workspace_id)
     if not project:
         raise HTTPException(status_code=404, detail="Project not found.")
     return project
 
 @app.delete("/api/projects/{project_id}")
-def delete_project_endpoint(project_id: str):
-    """Delete a project draft."""
-    deleted = delete_project_state(project_id)
+def delete_project_endpoint(
+    project_id: str,
+    current_user: AuthenticatedUser = Depends(get_current_user),
+):
+    """Delete a project draft owned by the authenticated user."""
+    assert_project_access(project_id, current_user)
+    deleted = delete_project_state(project_id, workspace_id=current_user.workspace_id)
     if not deleted:
         raise HTTPException(status_code=404, detail="Project not found.")
     return {"status": "success", "deleted_project_id": project_id}
@@ -899,12 +1094,14 @@ class ChartExploreRequest(BaseModel):
     theme_colors: Optional[List[str]] = None
 
 @app.post("/api/datasets/{dataset_id}/charts/explore")
-def explore_chart_endpoint(dataset_id: str, req: ChartExploreRequest):
+def explore_chart_endpoint(
+    dataset_id: str,
+    req: ChartExploreRequest,
+    current_user: AuthenticatedUser = Depends(get_current_user),
+):
     """Execute 3D spatial mapping, chart story generation, and universal hidden insights discovery."""
-    working_file = settings.DATA_PATH / f"working_{dataset_id}.parquet"
-    if not working_file.exists():
-        raise HTTPException(status_code=404, detail="Dataset working file not found.")
-    df = pd.read_parquet(working_file)
+    _, ds_paths = _require_dataset_workspace_paths(dataset_id, current_user)
+    df = pd.read_parquet(ds_paths["working_file"])
     try:
         result = explore_chart_comprehensive(
             df=df,
@@ -942,7 +1139,10 @@ class FeedbackSubmitRequest(BaseModel):
 
 
 @app.post("/api/feedback", status_code=status.HTTP_201_CREATED)
-def submit_feedback_endpoint(req: FeedbackSubmitRequest):
+def submit_feedback_endpoint(
+    req: FeedbackSubmitRequest,
+    current_user: AuthenticatedUser = Depends(get_current_user),
+):
     """Store user feedback submitted from the generated dashboard."""
     return save_feedback_submission(
         name=req.name,
@@ -958,13 +1158,18 @@ def submit_feedback_endpoint(req: FeedbackSubmitRequest):
         would_use_again=req.would_use_again,
         dashboard_title=req.dashboard_title,
         dataset_id=req.dataset_id,
+        workspace_id=current_user.workspace_id,
+        owner_user_id=current_user.user_id,
     )
 
 
 @app.get("/api/feedback")
-def list_feedback_endpoint(limit: int = 50):
-    """Retrieve stored user feedback submissions."""
-    items = list_feedback_submissions(limit=limit)
+def list_feedback_endpoint(
+    limit: int = 50,
+    current_user: AuthenticatedUser = Depends(get_current_user),
+):
+    """Retrieve stored user feedback submissions for the authenticated user."""
+    items = list_feedback_submissions(limit=limit, owner_user_id=current_user.user_id)
     return {"feedback": items, "total": len(items)}
 
 

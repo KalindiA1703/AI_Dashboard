@@ -17,8 +17,9 @@ from fastapi.testclient import TestClient
 
 from app.main import app
 from app.core.config import settings
+from tests.auth_helpers import make_authenticated_client
 
-client = TestClient(app)
+client = make_authenticated_client(app, "milestone2")
 
 def test_1_valid_csv_upload_flow():
     """Verify valid CSV upload returns full inspection schema."""

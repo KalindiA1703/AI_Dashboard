@@ -1,7 +1,7 @@
 import React, { useState } from "react";
 
 interface LandingPageProps {
-  onGoToLogin: (selectedPlan?: string) => void;
+  onGoToLogin: (selectedPlan?: string, mode?: "login" | "signup") => void;
 }
 
 export const LandingPage: React.FC<LandingPageProps> = ({ onGoToLogin }) => {
@@ -15,10 +15,10 @@ export const LandingPage: React.FC<LandingPageProps> = ({ onGoToLogin }) => {
 
   const handlePlanSelect = (planName: string, isFree: boolean) => {
     if (isFree) {
-      onGoToLogin(planName);
+      onGoToLogin(planName, "signup");
     } else {
       setSubscriptionNotice(
-        `${planName} subscription checkout is opening soon. You can sign in right now with Free Testing access!`
+        `${planName} subscription checkout is opening soon. You can create a free account right now with Free Testing access!`
       );
     }
   };
@@ -68,7 +68,7 @@ export const LandingPage: React.FC<LandingPageProps> = ({ onGoToLogin }) => {
             <button
               type="button"
               className="btn btn-secondary"
-              onClick={() => onGoToLogin()}
+              onClick={() => onGoToLogin(undefined, "login")}
               style={{ fontSize: "0.85rem", padding: "0.45rem 1rem" }}
             >
               Sign In
@@ -76,10 +76,10 @@ export const LandingPage: React.FC<LandingPageProps> = ({ onGoToLogin }) => {
             <button
               type="button"
               className="btn btn-primary"
-              onClick={() => onGoToLogin("Free Testing Plan")}
+              onClick={() => onGoToLogin("Free Testing Plan", "signup")}
               style={{ fontSize: "0.85rem", padding: "0.48rem 1.15rem" }}
             >
-              Start Free Testing →
+              Create Free Account →
             </button>
           </div>
         </div>

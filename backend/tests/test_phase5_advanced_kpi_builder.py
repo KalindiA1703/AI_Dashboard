@@ -7,8 +7,9 @@ from fastapi.testclient import TestClient
 from app.main import app
 from app.services.formula_engine import interpret_kpi_request, execute_kpi_calculation
 from app.services.dashboard_runtime import execute_dashboard_cross_filter
+from tests.auth_helpers import make_authenticated_client
 
-client = TestClient(app)
+client = make_authenticated_client(app, "phase5")
 
 
 def _sample_advanced_df() -> pd.DataFrame:

@@ -19,8 +19,9 @@ from fastapi.testclient import TestClient
 
 from app.main import app
 from app.services.chart_engine import recommend_chart_configuration
+from tests.auth_helpers import make_authenticated_client
 
-client = TestClient(app)
+client = make_authenticated_client(app, "chart_rec")
 
 @pytest.fixture
 def enterprise_hr_dataset():

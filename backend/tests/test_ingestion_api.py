@@ -9,8 +9,10 @@ from fastapi.testclient import TestClient
 
 from app.main import app
 from app.core.config import settings
+from app.services.storage import StorageEngine
+from tests.auth_helpers import make_authenticated_client
 
-client = TestClient(app)
+client = make_authenticated_client(app, "ingestion_api")
 
 def test_health_check_localhost_boundary():
     """Verify application binds and reports localhost 127.0.0.1 (DL-010)."""
@@ -45,8 +47,9 @@ def test_t01_at_p2_001_csv_upload_and_inspection():
     salary_col = next(c for c in data["columns"] if c["name"] == "salary")
     assert salary_col["null_count"] == 1
     
-    # Verify original file is saved and set to read-only (AT-P2-002, T-01)
-    orig_file = settings.ORIGINAL_PATH / data["original_filename"]
+    # Verify original file is saved in isolated workspace dir and set to read-only (AT-P2-002, T-01)
+    ds_paths = StorageEngine().get_dataset_paths(data["dataset_id"])
+    orig_file = ds_paths["original_dir"] / data["original_filename"]
     assert orig_file.exists()
     mode = os.stat(orig_file).st_mode
     # Check write bit is unset
@@ -166,7 +169,7 @@ def test_excel_upload_with_dates_blank_cells_mixed_types_and_numbers():
 
     # 5. Verify Parquet working file on disk preserves types
     dataset_id = data["dataset_id"]
-    working_file = settings.DATA_PATH / f"working_{dataset_id}.parquet"
+    working_file = StorageEngine().get_dataset_paths(dataset_id)["working_file"]
     assert working_file.exists()
     disk_df = pd.read_parquet(working_file)
     assert len(disk_df) == 3

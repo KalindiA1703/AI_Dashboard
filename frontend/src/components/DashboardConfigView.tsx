@@ -13,7 +13,7 @@ import type {
   ChartFormatOptions,
 } from "../types";
 import { ChartPreviewRenderer } from "./ChartPreviewRenderer";
-import { API_BASE_URL } from "../config/api";
+import { apiFetch } from "../config/api";
 
 interface DashboardConfigViewProps {
   inspection: InspectionResponse;
@@ -171,7 +171,7 @@ export function DashboardConfigView({
 
   const persistConfigSilently = async (snapshot: DashboardConfigState, stepOverride?: ConfigStep) => {
     try {
-      await fetch(`${API_BASE_URL}/api/datasets/${inspection.dataset_id}/config`, {
+      await apiFetch(`/api/datasets/${inspection.dataset_id}/config`, {
         method: "POST",
         headers: { "Content-Type": "application/json" },
         body: JSON.stringify({
@@ -184,7 +184,7 @@ export function DashboardConfigView({
           shared_filter_policy: snapshot.shared_filter_policy,
         }),
       });
-      await fetch(`${API_BASE_URL}/api/projects/save`, {
+      await apiFetch(`/api/projects/save`, {
         method: "POST",
         headers: { "Content-Type": "application/json" },
         body: JSON.stringify({
@@ -236,8 +236,8 @@ export function DashboardConfigView({
     async function loadData() {
       try {
         // Fetch metadata profile
-        const metaRes = await fetch(
-          `${API_BASE_URL}/api/datasets/${inspection.dataset_id}/metadata-profile`
+        const metaRes = await apiFetch(
+          `/api/datasets/${inspection.dataset_id}/metadata-profile`
         );
         if (metaRes.ok) {
           const metaData: MetadataProfileResponse = await metaRes.json();
@@ -246,8 +246,8 @@ export function DashboardConfigView({
 
         // Fetch any existing saved config first so we never overwrite saved user choices
         let loadedCfg: any = null;
-        const cfgRes = await fetch(
-          `${API_BASE_URL}/api/datasets/${inspection.dataset_id}/config`
+        const cfgRes = await apiFetch(
+          `/api/datasets/${inspection.dataset_id}/config`
         );
         if (cfgRes.ok) {
           const cfgData = await cfgRes.json();
@@ -278,8 +278,8 @@ export function DashboardConfigView({
         }
 
         // Fetch dashboard title suggestions (only apply default if user hasn't set/saved one)
-        const titleRes = await fetch(
-          `${API_BASE_URL}/api/datasets/${inspection.dataset_id}/titles/suggestions`
+        const titleRes = await apiFetch(
+          `/api/datasets/${inspection.dataset_id}/titles/suggestions`
         );
         if (titleRes.ok) {
           const tData = await titleRes.json();
@@ -296,8 +296,8 @@ export function DashboardConfigView({
         }
 
         // Fetch slicer candidates (only apply default 2 slicers if none saved yet)
-        const slicerRes = await fetch(
-          `${API_BASE_URL}/api/datasets/${inspection.dataset_id}/slicers/candidates`
+        const slicerRes = await apiFetch(
+          `/api/datasets/${inspection.dataset_id}/slicers/candidates`
         );
         if (slicerRes.ok) {
           const sData = await slicerRes.json();
@@ -482,8 +482,8 @@ export function DashboardConfigView({
       const formData = new FormData();
       formData.append("file", file);
 
-      const resp = await fetch(
-        `${API_BASE_URL}/api/datasets/${inspection.dataset_id}/logo`,
+      const resp = await apiFetch(
+        `/api/datasets/${inspection.dataset_id}/logo`,
         {
           method: "POST",
           body: formData,
@@ -521,8 +521,8 @@ export function DashboardConfigView({
 
   const handleRemoveLogo = async () => {
     try {
-      await fetch(
-        `${API_BASE_URL}/api/datasets/${inspection.dataset_id}/logo`,
+      await apiFetch(
+        `/api/datasets/${inspection.dataset_id}/logo`,
         { method: "DELETE" }
       );
     } catch (err) {
@@ -541,8 +541,8 @@ export function DashboardConfigView({
   const fetchColumnValues = async (colName: string) => {
     if (!colName || columnValuesCache[colName]) return;
     try {
-      const resp = await fetch(
-        `${API_BASE_URL}/api/datasets/${inspection.dataset_id}/columns/${encodeURIComponent(colName)}/values`
+      const resp = await apiFetch(
+        `/api/datasets/${inspection.dataset_id}/columns/${encodeURIComponent(colName)}/values`
       );
       if (resp.ok) {
         const data = await resp.json();
@@ -637,8 +637,8 @@ export function DashboardConfigView({
   const previewFormulaSpecQuietly = async (slotId: string, formulaSpec: Record<string, any>) => {
     setPreviewingKpiId(slotId);
     try {
-      const resp = await fetch(
-        `${API_BASE_URL}/api/datasets/${inspection.dataset_id}/kpis/calculate`,
+      const resp = await apiFetch(
+        `/api/datasets/${inspection.dataset_id}/kpis/calculate`,
         {
           method: "POST",
           headers: { "Content-Type": "application/json" },
@@ -671,8 +671,8 @@ export function DashboardConfigView({
     if (!q) return;
     setInterpretingKpiId(slotId);
     try {
-      const resp = await fetch(
-        `${API_BASE_URL}/api/datasets/${inspection.dataset_id}/kpis/interpret`,
+      const resp = await apiFetch(
+        `/api/datasets/${inspection.dataset_id}/kpis/interpret`,
         {
           method: "POST",
           headers: { "Content-Type": "application/json" },
@@ -987,8 +987,8 @@ export function DashboardConfigView({
     setPreviewingKpiId(slot.id);
     try {
       const formulaSpec = buildFormulaSpec(slot);
-      const resp = await fetch(
-        `${API_BASE_URL}/api/datasets/${inspection.dataset_id}/kpis/calculate`,
+      const resp = await apiFetch(
+        `/api/datasets/${inspection.dataset_id}/kpis/calculate`,
         {
           method: "POST",
           headers: { "Content-Type": "application/json" },
@@ -1022,8 +1022,8 @@ export function DashboardConfigView({
     setCalculatingKpiId(slot.id);
     try {
       const formulaSpec = buildFormulaSpec(slot);
-      const resp = await fetch(
-        `${API_BASE_URL}/api/datasets/${inspection.dataset_id}/kpis/calculate`,
+      const resp = await apiFetch(
+        `/api/datasets/${inspection.dataset_id}/kpis/calculate`,
         {
           method: "POST",
           headers: { "Content-Type": "application/json" },
@@ -1111,8 +1111,8 @@ export function DashboardConfigView({
     setRecommendingChartId(slot.id);
     try {
       // 1. Chart recommendation
-      const resp = await fetch(
-        `${API_BASE_URL}/api/datasets/${inspection.dataset_id}/charts/recommend`,
+      const resp = await apiFetch(
+        `/api/datasets/${inspection.dataset_id}/charts/recommend`,
         {
           method: "POST",
           headers: { "Content-Type": "application/json" },
@@ -1125,8 +1125,8 @@ export function DashboardConfigView({
       // 2. Fetch chart title suggestions tailored to selected fields
       let chartTitleSug: string[] = [];
       try {
-        const titleResp = await fetch(
-          `${API_BASE_URL}/api/datasets/${inspection.dataset_id}/charts/titles`,
+        const titleResp = await apiFetch(
+          `/api/datasets/${inspection.dataset_id}/charts/titles`,
           {
             method: "POST",
             headers: { "Content-Type": "application/json" },
@@ -1312,8 +1312,8 @@ export function DashboardConfigView({
         },
       };
 
-      const resp = await fetch(
-        `${API_BASE_URL}/api/datasets/${inspection.dataset_id}/config`,
+      const resp = await apiFetch(
+        `/api/datasets/${inspection.dataset_id}/config`,
         {
           method: "POST",
           headers: { "Content-Type": "application/json" },
@@ -1326,7 +1326,7 @@ export function DashboardConfigView({
 
       // Also persist to unified projects registry
       try {
-        await fetch(`${API_BASE_URL}/api/projects/save`, {
+        await apiFetch(`/api/projects/save`, {
           method: "POST",
           headers: { "Content-Type": "application/json" },
           body: JSON.stringify({

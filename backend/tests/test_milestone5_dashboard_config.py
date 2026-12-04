@@ -21,8 +21,9 @@ from app.services.metadata_profile import fuzzy_match_column, generate_metadata_
 from app.services.formula_engine import interpret_kpi_request, execute_kpi_calculation, FormulaExecutionError
 from app.services.chart_engine import recommend_chart_configuration
 from app.services.slicer_engine import discover_candidate_slicers
+from tests.auth_helpers import make_authenticated_client
 
-client = TestClient(app)
+client = make_authenticated_client(app, "milestone5")
 
 @pytest.fixture
 def hr_sales_dataset():
@@ -276,11 +277,12 @@ def test_10_dashboard_title_suggestions(hr_sales_dataset):
     # Since dataset contains Employee_ID, salary, department -> workforce / HR titles
     assert any(any(k in s.lower() for k in ["workforce", "analytics", "headcount", "human resources", "talent"]) for s in suggestions)
 
-def test_11_kpi_and_chart_title_suggestions():
+def test_11_kpi_and_chart_title_suggestions(hr_sales_dataset):
     """Verify professional KPI display names and chart title recommendations."""
+    dataset_id = hr_sales_dataset["dataset_id"]
     # KPI titles
     k_resp = client.post(
-        "/api/datasets/dummy/kpis/titles",
+        f"/api/datasets/{dataset_id}/kpis/titles",
         json={"kpi_query": "Active Employees"}
     )
     assert k_resp.status_code == 200
@@ -289,7 +291,7 @@ def test_11_kpi_and_chart_title_suggestions():
 
     # Chart titles for Department + Attrition
     c_resp = client.post(
-        "/api/datasets/dummy/charts/titles",
+        f"/api/datasets/{dataset_id}/charts/titles",
         json={"selected_fields": ["Department", "Attrition_Rate"], "recommended_type": "bar"}
     )
     assert c_resp.status_code == 200

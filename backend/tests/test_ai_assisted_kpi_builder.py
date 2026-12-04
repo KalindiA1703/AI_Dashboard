@@ -17,8 +17,9 @@ from fastapi.testclient import TestClient
 
 from app.main import app
 from app.services.formula_engine import interpret_kpi_request, execute_kpi_calculation, FormulaExecutionError
+from tests.auth_helpers import make_authenticated_client
 
-client = TestClient(app)
+client = make_authenticated_client(app, "kpi_builder")
 
 @pytest.fixture
 def workforce_dataset():
