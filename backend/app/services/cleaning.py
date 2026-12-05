@@ -17,7 +17,9 @@ import numpy as np
 from app.services.advanced_parsers import (
     parse_advanced_numeric,
     looks_like_advanced_numeric,
+    parse_numeric_series,
     parse_advanced_datetime,
+    parse_datetime_series,
     detect_date_column_profile,
 )
 from app.services.deep_profiling import (
@@ -162,11 +164,35 @@ def profile_data_quality(
                     ]
                 })
 
+    # Precompute string representations & value counts once per text column (major speedup for 50k+ rows)
+    text_col_cache: Dict[str, Dict[str, Any]] = {}
+    for col in df.columns:
+        if df[col].dtype == object or str(df[col].dtype) == "string":
+            non_null = df[col].dropna()
+            if non_null.empty:
+                text_col_cache[col] = {"empty": True}
+            else:
+                str_raw = non_null.astype(str)
+                str_stripped = str_raw.str.strip()
+                non_empty_stripped = str_stripped[str_stripped != ""]
+                text_col_cache[col] = {
+                    "empty": False,
+                    "non_null": non_null,
+                    "str_raw": str_raw,
+                    "str_stripped": str_stripped,
+                    "non_empty": non_empty_stripped,
+                    "vc": non_empty_stripped.value_counts(),
+                }
+
     # 3. Missing and Blank Values by Column (Confirmed issue)
     for col in df.columns:
         null_mask = df[col].isna()
-        if df[col].dtype == object:
-            null_mask = null_mask | (df[col].astype(str).str.strip() == "")
+        if col in text_col_cache:
+            if not text_col_cache[col]["empty"]:
+                blank_idx = text_col_cache[col]["str_stripped"] == ""
+                if blank_idx.any():
+                    null_mask = null_mask.copy()
+                    null_mask.loc[blank_idx[blank_idx].index] = True
         null_count = int(null_mask.sum())
         if null_count > 0:
             null_pct = round(null_count / total_rows * 100, 1)
@@ -210,17 +236,29 @@ def profile_data_quality(
                     "impact_explanation": f"Imputes {null_count} nulls using the robust median value ({median_val:.2f})."
                 })
             else:
-                non_blank_series = df[col][~null_mask]
-                mode_series = non_blank_series.mode()
-                if not mode_series.empty:
-                    mode_val = str(mode_series.iloc[0])
-                    actions.insert(0, {
-                        "action": "fill_null",
-                        "label": f"Fill with Most Frequent Mode ('{mode_val}')",
-                        "params": {"column": col, "method": "mode"},
-                        "is_destructive": False,
-                        "impact_explanation": f"Imputes {null_count} nulls using the most frequent category ('{mode_val}')."
-                    })
+                if col in text_col_cache:
+                    vc = text_col_cache[col].get("vc")
+                    if vc is not None and not vc.empty:
+                        mode_val = str(vc.index[0])
+                        actions.insert(0, {
+                            "action": "fill_null",
+                            "label": f"Fill with Most Frequent Mode ('{mode_val}')",
+                            "params": {"column": col, "method": "mode"},
+                            "is_destructive": False,
+                            "impact_explanation": f"Imputes {null_count} nulls using the most frequent category ('{mode_val}')."
+                        })
+                else:
+                    non_blank_series = df[col][~null_mask]
+                    mode_series = non_blank_series.mode()
+                    if not mode_series.empty:
+                        mode_val = str(mode_series.iloc[0])
+                        actions.insert(0, {
+                            "action": "fill_null",
+                            "label": f"Fill with Most Frequent Mode ('{mode_val}')",
+                            "params": {"column": col, "method": "mode"},
+                            "is_destructive": False,
+                            "impact_explanation": f"Imputes {null_count} nulls using the most frequent category ('{mode_val}')."
+                        })
 
             actions.append({
                 "action": "keep_as_is",
@@ -247,18 +285,25 @@ def profile_data_quality(
 
     # 4. Sentinel Placeholder Values in Text Columns (Potential anomaly)
     sentinel_patterns = ["n/a", "na", "null", "none", "-", "--", "unknown", "tbd", "undefined", "9999", "999"]
+    sentinel_set = set(sentinel_patterns)
+    sentinel_set_no_na = sentinel_set - {"na"}
     for col in df.columns:
         if df[col].dtype == object:
-            col_patterns = (
-                [p for p in sentinel_patterns if p != "na"]
-                if is_region_code_column(df[col])
-                else sentinel_patterns
+            cache = text_col_cache.get(col)
+            if not cache or cache["empty"]:
+                continue
+            vc = cache["vc"]
+            if vc.empty:
+                continue
+            col_set = (
+                sentinel_set_no_na
+                if is_region_code_column(vc.index.to_series())
+                else sentinel_set
             )
-            str_series = df[col].dropna().astype(str).str.strip().str.lower()
-            sentinel_mask = str_series.isin(col_patterns)
-            sentinel_count = int(sentinel_mask.sum())
-            if sentinel_count > 0:
-                samples = df[col].dropna()[sentinel_mask].head(3).tolist()
+            matched_keys = [k for k in vc.index if str(k).lower() in col_set]
+            if matched_keys:
+                sentinel_count = int(vc.loc[matched_keys].sum())
+                samples = [str(k) for k in matched_keys[:3]]
                 issues.append({
                     "id": f"issue_placeholders_{col}",
                     "category": "placeholder_values",
@@ -291,13 +336,19 @@ def profile_data_quality(
 
     # 5. Spreadsheet Formula Errors (Confirmed issue)
     formula_errors = ["#ref!", "#value!", "#n/a", "#div/0!", "#name?", "#num!", "#null!"]
+    formula_errors_set = set(formula_errors)
     for col in df.columns:
         if df[col].dtype == object:
-            str_series = df[col].dropna().astype(str).str.strip().str.lower()
-            err_mask = str_series.isin(formula_errors)
-            err_count = int(err_mask.sum())
-            if err_count > 0:
-                err_samples = df[col].dropna()[err_mask].head(3).tolist()
+            cache = text_col_cache.get(col)
+            if not cache or cache["empty"]:
+                continue
+            vc = cache["vc"]
+            if vc.empty:
+                continue
+            matched_keys = [k for k in vc.index if str(k).lower() in formula_errors_set]
+            if matched_keys:
+                err_count = int(vc.loc[matched_keys].sum())
+                err_samples = [str(k) for k in matched_keys[:3]]
                 issues.append({
                     "id": f"issue_formula_error_{col}",
                     "category": "formula_errors",
@@ -328,24 +379,31 @@ def profile_data_quality(
         col_low = col.lower()
         if any(col_low.endswith(sfx) for sfx in ("id", "_id", "code", "key", "number", "num")):
             continue
-        if df[col].dtype == object or str(df[col].dtype) == "string":
-            non_null_vals = df[col].dropna().astype(str).str.strip()
-            non_null_vals = non_null_vals[non_null_vals != ""]
-            if not non_null_vals.empty and len(non_null_vals) >= 3:
+        cache = text_col_cache.get(col)
+        if cache and not cache["empty"]:
+            non_null_vals = cache["non_empty"]
+            total_non_empty = len(non_null_vals)
+            if total_non_empty >= 3:
                 # Skip columns containing >15 digit pure numbers (high-precision IDs preserved as text)
                 if non_null_vals.head(20).apply(lambda v: v.isdigit() and len(v.lstrip("0")) > 15).any():
                     continue
-                if is_advanced:
-                    currency_matches = non_null_vals.apply(looks_like_advanced_numeric)
-                    threshold_ratio = 0.6
-                else:
-                    currency_matches = non_null_vals.apply(lambda x: bool(currency_regex.match(x)))
-                    threshold_ratio = 0.8
+                vc = cache["vc"]
+                matcher_fn = looks_like_advanced_numeric if is_advanced else (lambda x: bool(currency_regex.match(x)))
+                threshold_ratio = 0.6 if is_advanced else 0.8
 
-                match_count = int(currency_matches.sum())
-                unparseable_count = int(len(non_null_vals) - match_count)
-                if match_count >= int(len(non_null_vals) * threshold_ratio) and match_count > 0:
-                    samples = non_null_vals[currency_matches].head(3).tolist()
+                # Fast pre-gate on large high-cardinality columns: if sample has <20% numeric hits, skip full scan
+                if len(vc) > 500:
+                    sample_vals = non_null_vals.head(200)
+                    sample_hits = sum(1 for v in sample_vals if matcher_fn(v))
+                    if sample_hits < int(len(sample_vals) * 0.2):
+                        continue
+
+                unique_vals_idx = vc.index.tolist()
+                unique_matches = [bool(matcher_fn(str(v))) for v in unique_vals_idx]
+                match_count = int(vc[unique_matches].sum()) if any(unique_matches) else 0
+                unparseable_count = int(total_non_empty - match_count)
+                if match_count >= int(total_non_empty * threshold_ratio) and match_count > 0:
+                    samples = [str(v) for v, m in zip(unique_vals_idx, unique_matches) if m][:3]
                     actions: List[Dict[str, Any]] = []
                     if is_advanced and unparseable_count > 0:
                         actions.append({
@@ -405,8 +463,11 @@ def profile_data_quality(
     # 7. Leading/Trailing Whitespace in Text (Potential anomaly)
     for col in df.columns:
         if df[col].dtype == object:
-            str_series = df[col].dropna().astype(str)
-            whitespace_mask = str_series.str.strip() != str_series
+            cache = text_col_cache.get(col)
+            if not cache or cache["empty"]:
+                continue
+            str_series = cache["str_raw"]
+            whitespace_mask = cache["str_stripped"] != str_series
             ws_count = int(whitespace_mask.sum())
             if ws_count > 0:
                 ws_samples = str_series[whitespace_mask].head(3).tolist()
@@ -443,13 +504,16 @@ def profile_data_quality(
     # 8. Inconsistent Text Casing / Categorical variations (Potential anomaly)
     for col in df.columns:
         if df[col].dtype == object:
-            str_series = df[col].dropna().astype(str).str.strip()
-            if not str_series.empty:
-                unique_vals = str_series.unique()
+            cache = text_col_cache.get(col)
+            if not cache or cache["empty"]:
+                continue
+            vc = cache["vc"]
+            if not vc.empty:
+                unique_vals = vc.index.tolist()
                 lower_map: Dict[str, List[str]] = {}
                 for val in unique_vals:
-                    key = val.lower()
-                    lower_map.setdefault(key, []).append(val)
+                    key = str(val).lower()
+                    lower_map.setdefault(key, []).append(str(val))
                 
                 case_inconsistencies = [vals for vals in lower_map.values() if len(vals) > 1]
                 if case_inconsistencies:
@@ -870,6 +934,8 @@ def execute_cleaning_action(
             raise CleaningValidationError(f"Column '{col}' not found.")
 
         new_df = df.copy()
+        orig_series = new_df[col]
+        uniques = orig_series.dropna().unique()
 
         def _clean_text(val: Any) -> Any:
             if not isinstance(val, str):
@@ -882,9 +948,27 @@ def execute_cleaning_action(
                 cleaned = MULTI_SPACE_RE.sub(" ", cleaned)
             return cleaned
 
-        cleaned_col = new_df[col].apply(_clean_text)
-        affected = int((cleaned_col.astype(str) != new_df[col].astype(str)).sum())
-        new_df[col] = cleaned_col
+        if len(uniques) <= 10000:
+            # Unique-value memoization: fast even for 250k categorical rows
+            clean_map = {v: _clean_text(v) for v in uniques}
+            changed_keys = {k for k, v in clean_map.items() if k != v}
+            if not changed_keys:
+                return new_df, 0, f"Cleaned whitespace/formatting on 0 cells in column '{col}'."
+            affected = int(orig_series.isin(changed_keys).sum())
+            new_df[col] = orig_series.map(clean_map).where(orig_series.notna(), orig_series)
+        else:
+            # Vectorized string operations for high-cardinality text columns
+            s = orig_series.astype("string")
+            cleaned = s.str.replace(CONTROL_OR_NBSP_RE, " ", regex=True) if strip_control_chars else s
+            cleaned = cleaned.str.strip()
+            if collapse_internal:
+                cleaned = cleaned.str.replace(MULTI_SPACE_RE, " ", regex=True)
+            diff_mask = (cleaned != s) & s.notna()
+            affected = int(diff_mask.sum())
+            if orig_series.dtype == object:
+                new_df[col] = cleaned.astype(object).where(cleaned.notna(), None)
+            else:
+                new_df[col] = cleaned
         summary = f"Cleaned whitespace/formatting on {affected} cells in column '{col}'."
         return new_df, affected, summary
 
@@ -896,7 +980,7 @@ def execute_cleaning_action(
             raise CleaningValidationError(f"Column '{col}' not found.")
 
         new_df = df.copy()
-        dt_series = pd.to_datetime(new_df[col], errors="coerce")
+        dt_series = parse_datetime_series(new_df[col])
         oob_mask = dt_series.notna() & ((dt_series.dt.year < min_year) | (dt_series.dt.year > max_year))
         affected = int(oob_mask.sum())
         new_df.loc[oob_mask, col] = pd.NaT
@@ -912,6 +996,9 @@ def execute_cleaning_action(
             raise CleaningValidationError(f"Column '{col}' not found.")
 
         new_df = df.copy()
+        orig_series = new_df[col]
+        uniques = orig_series.dropna().unique()
+
         if mapping and isinstance(mapping, dict):
             def _map_val(v: Any) -> Any:
                 if isinstance(v, str):
@@ -919,22 +1006,28 @@ def execute_cleaning_action(
                     return mapping.get(v, mapping.get(stripped, v))
                 return mapping.get(v, v)
 
-            mapped = new_df[col].apply(_map_val)
-            affected = int((mapped.astype(str) != new_df[col].astype(str)).sum())
-            new_df[col] = mapped
+            val_map = {v: _map_val(v) for v in uniques}
+            changed_keys = {k for k, v in val_map.items() if k != v}
+            affected = int(orig_series.isin(changed_keys).sum()) if changed_keys else 0
+            if affected > 0:
+                new_df[col] = orig_series.map(val_map).where(orig_series.notna(), orig_series)
             summary = f"Applied category/boolean standardization to {affected} cell(s) in '{col}'."
-        elif casing == "title":
-            new_df[col] = new_df[col].apply(lambda x: x.strip().title() if isinstance(x, str) else x)
+        elif casing in ("title", "lower", "upper"):
+            if len(uniques) <= 10000:
+                if casing == "title":
+                    case_map = {v: (v.strip().title() if isinstance(v, str) else v) for v in uniques}
+                elif casing == "lower":
+                    case_map = {v: (v.strip().lower() if isinstance(v, str) else v) for v in uniques}
+                else:
+                    case_map = {v: (v.strip().upper() if isinstance(v, str) else v) for v in uniques}
+                new_df[col] = orig_series.map(case_map).where(orig_series.notna(), orig_series)
+            else:
+                s = orig_series.astype("string").str.strip()
+                s = s.str.title() if casing == "title" else (s.str.lower() if casing == "lower" else s.str.upper())
+                new_df[col] = s.astype(object).where(s.notna(), None) if orig_series.dtype == object else s
             affected = len(df)
-            summary = f"Standardized text casing in '{col}' to Title Case."
-        elif casing == "lower":
-            new_df[col] = new_df[col].apply(lambda x: x.strip().lower() if isinstance(x, str) else x)
-            affected = len(df)
-            summary = f"Standardized text casing in '{col}' to Lowercase."
-        elif casing == "upper":
-            new_df[col] = new_df[col].apply(lambda x: x.strip().upper() if isinstance(x, str) else x)
-            affected = len(df)
-            summary = f"Standardized text casing in '{col}' to Uppercase."
+            label_map = {"title": "Title Case", "lower": "Lowercase", "upper": "Uppercase"}
+            summary = f"Standardized text casing in '{col}' to {label_map[casing]}."
         else:
             raise CleaningValidationError(f"Unknown casing option '{casing}'.")
 
@@ -969,8 +1062,7 @@ def execute_cleaning_action(
 
                 raw_series = new_df[col]
                 orig_non_null = raw_series.notna() & (raw_series.astype(str).str.strip() != "")
-                parsed_vals = raw_series.apply(parse_advanced_numeric)
-                parsed_series = pd.Series(parsed_vals, index=new_df.index, dtype="float64")
+                parsed_series = parse_numeric_series(raw_series)
                 failed_mask = orig_non_null & parsed_series.isna()
                 failed_count = int(failed_mask.sum())
 
@@ -997,10 +1089,7 @@ def execute_cleaning_action(
             elif target_type == "datetime":
                 raw_series = new_df[col]
                 orig_non_null = raw_series.notna() & (raw_series.astype(str).str.strip() != "")
-                parsed_series = pd.to_datetime(
-                    raw_series.apply(lambda v: parse_advanced_datetime(v, dayfirst=dayfirst)),
-                    errors="coerce",
-                )
+                parsed_series = parse_datetime_series(raw_series, dayfirst=dayfirst)
                 failed_mask = orig_non_null & parsed_series.isna()
                 failed_count = int(failed_mask.sum())
 

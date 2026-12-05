@@ -16,7 +16,7 @@ REGION_CODES = {"eu", "apac", "emea", "latam", "us", "usa", "uk", "anz", "mea"}
 
 def is_region_code_column(series: pd.Series) -> bool:
     """Return True if text column contains standard geographic region codes (protects 'NA' from false flagging)."""
-    vals = {str(v).strip().lower() for v in series.dropna().unique()}
+    vals = {str(v).strip().lower() for v in series.dropna().unique()[:500]}
     return len(vals.intersection(REGION_CODES)) >= 1
 
 
@@ -33,9 +33,7 @@ def run_advanced_quality_checks(df: pd.DataFrame) -> List[Dict[str, Any]]:
             s = df[col].dropna().astype(str)
             if s.empty:
                 continue
-            bad_mask = s.apply(
-                lambda x: bool(CONTROL_OR_NBSP_RE.search(x) or MULTI_SPACE_RE.search(x.strip()))
-            )
+            bad_mask = s.str.contains(CONTROL_OR_NBSP_RE, regex=True) | s.str.strip().str.contains(MULTI_SPACE_RE, regex=True)
             bad_count = int(bad_mask.sum())
             if bad_count > 0:
                 samples = [repr(v) for v in s[bad_mask].head(3).tolist()]
@@ -248,7 +246,7 @@ def run_advanced_quality_checks(df: pd.DataFrame) -> List[Dict[str, Any]]:
                 diffs = sorted_dates.diff().dropna()
                 non_zero_diffs = diffs[diffs > pd.Timedelta(0)]
                 if not non_zero_diffs.empty:
-                    median_step = non_zero_diffs.median()
+                    median_step = pd.Timedelta(non_zero_diffs.median())
                     if median_step >= pd.Timedelta(days=1):
                         large_gaps = non_zero_diffs[non_zero_diffs > median_step * 2.5]
                         if not large_gaps.empty:

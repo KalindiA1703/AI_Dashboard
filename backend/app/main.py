@@ -181,7 +181,7 @@ async def upload_dataset(
     # 1. Stream and save to workspace-isolated original/
     try:
         chunks = []
-        while chunk := await file.read(65536):
+        while chunk := await file.read(1024 * 1024):
             chunks.append(chunk)
 
         original_path, original_hash, bytes_written = ingestion_service.stream_and_save_upload(
@@ -257,7 +257,7 @@ import pandas as pd
 import uuid
 from app.services.cleaning import profile_data_quality, get_profiling_report, execute_cleaning_action, CleaningValidationError
 from app.services.storage import compute_file_sha256, flush_file
-from app.services.fingerprint import compute_logical_fingerprint
+from app.services.fingerprint import compute_logical_fingerprint, compute_dataframe_fingerprint
 
 class CleaningPreviewRequest(BaseModel):
     action: str
@@ -266,6 +266,10 @@ class CleaningPreviewRequest(BaseModel):
 class CleaningApplyRequest(BaseModel):
     action: str
     params: Dict[str, Any] = Field(default_factory=dict)
+    approved: bool = False
+
+class CleaningBatchApplyRequest(BaseModel):
+    actions: List[CleaningPreviewRequest]
     approved: bool = False
 
 def _require_dataset_workspace_paths(
@@ -283,19 +287,26 @@ def _require_dataset_workspace_paths(
 def get_dataset_inspection_dict(
     dataset_id: str,
     workspace_id: Optional[str] = None,
+    preloaded_df: Optional[pd.DataFrame] = None,
+    preloaded_ds_row: Optional[Dict[str, Any]] = None,
+    preloaded_state: Optional[tuple[int, int]] = None,
+    preloaded_working_hash: Optional[str] = None,
 ) -> Dict[str, Any]:
     """Helper to compute inspection dictionary for current working dataset."""
     storage = StorageEngine()
-    ds_row = storage.get_dataset_record(dataset_id)
+    ds_row = preloaded_ds_row or storage.get_dataset_record(dataset_id)
     if not ds_row:
         raise HTTPException(status_code=404, detail="Dataset metadata not found.")
 
     ds_paths = storage.get_dataset_paths(dataset_id, workspace_id=workspace_id or ds_row.get("workspace_id"))
     working_file = ds_paths["working_file"]
-    if not working_file.exists():
-        raise HTTPException(status_code=404, detail="Dataset working file not found.")
+    if preloaded_df is None:
+        if not working_file.exists():
+            raise HTTPException(status_code=404, detail="Dataset working file not found.")
+        df = pd.read_parquet(working_file)
+    else:
+        df = preloaded_df
 
-    df = pd.read_parquet(working_file)
     row_count = len(df)
     cols = df.columns.tolist()
 
@@ -312,9 +323,12 @@ def get_dataset_inspection_dict(
         })
 
     duplicate_rows_count = int(df.duplicated().sum())
-    state_index, epoch_index = storage.get_dataset_active_state(dataset_id)
-    logical_fp = compute_logical_fingerprint(cols, df.values.tolist())
-    working_hash = compute_file_sha256(working_file)
+    if preloaded_state is not None:
+        state_index, epoch_index = preloaded_state
+    else:
+        state_index, epoch_index = storage.get_dataset_active_state(dataset_id)
+    logical_fp = compute_dataframe_fingerprint(df)
+    working_hash = preloaded_working_hash or compute_file_sha256(working_file)
 
     sample_rows = sanitize_dataframe_records(df, limit=10)
 
@@ -570,12 +584,120 @@ def apply_cleaning_operation(
             (affected_count, summary, op_id)
         )
 
-    # Return updated dataset inspection
+    # Return updated dataset inspection (reuse in-memory DataFrame & hashes to skip redundant disk/DB I/O)
     updated_inspection = get_dataset_inspection_dict(
-        dataset_id, workspace_id=current_user.workspace_id
+        dataset_id,
+        workspace_id=current_user.workspace_id,
+        preloaded_df=storage_new_df,
+        preloaded_ds_row=ds_row,
+        preloaded_state=(next_state, curr_epoch),
+        preloaded_working_hash=h_after,
     )
     updated_inspection["operation_summary"] = summary
     updated_inspection["affected_row_count"] = affected_count
+
+    return SafeJSONResponse(status_code=status.HTTP_200_OK, content=updated_inspection)
+
+
+@app.post("/api/datasets/{dataset_id}/clean/apply-batch")
+def apply_cleaning_batch(
+    dataset_id: str,
+    req: CleaningBatchApplyRequest,
+    current_user: AuthenticatedUser = Depends(get_current_user),
+):
+    """Apply multiple approved cleaning transformations in one atomic pass and single checkpoint."""
+    if not req.approved:
+        raise HTTPException(
+            status_code=status.HTTP_400_BAD_REQUEST,
+            detail="Explicit user approval is strictly required to apply transformations.",
+        )
+    if not req.actions:
+        raise HTTPException(status_code=400, detail="No cleaning actions provided.")
+
+    ds_row, ds_paths = _require_dataset_workspace_paths(dataset_id, current_user)
+    working_file = ds_paths["working_file"]
+    storage = StorageEngine()
+
+    if ds_row.get("status") == "RECOVERY_REQUIRED":
+        raise HTTPException(
+            status_code=status.HTTP_423_LOCKED,
+            detail="Dataset is locked in RECOVERY_REQUIRED status. No modifications permitted.",
+        )
+
+    df = pd.read_parquet(working_file)
+    curr_state, curr_epoch = storage.get_dataset_active_state(dataset_id)
+    next_state = curr_state + 1
+    h_before = compute_file_sha256(working_file)
+
+    op_id = f"op_batch_{uuid.uuid4().hex[:8]}"
+    storage.stage_operation_stage_1(
+        op_id=op_id,
+        dataset_id=dataset_id,
+        state_from=curr_state,
+        state_to=next_state,
+        before_hash=h_before,
+        action="batch_clean",
+        parameters=json.dumps([{"action": a.action, "params": a.params} for a in req.actions]),
+    )
+
+    working_df = df
+    total_affected = 0
+    summaries: List[str] = []
+    try:
+        for item in req.actions:
+            working_df, aff, summ = execute_cleaning_action(working_df, item.action, item.params)
+            total_affected += aff
+            summaries.append(summ)
+    except CleaningValidationError as e:
+        with storage._get_connection() as conn:
+            conn.execute("UPDATE operations SET status = 'ABORTED' WHERE op_id = ?", (op_id,))
+        raise HTTPException(status_code=400, detail=str(e))
+    except Exception as e:
+        with storage._get_connection() as conn:
+            conn.execute("UPDATE operations SET status = 'ABORTED' WHERE op_id = ?", (op_id,))
+        raise HTTPException(status_code=500, detail=f"Batch transformation failed: {e}")
+
+    tmp_working = working_file.with_suffix(".tmp")
+    storage_new_df = sanitize_dataframe_for_storage(working_df)
+    storage_new_df.to_parquet(tmp_working, index=False, engine="pyarrow")
+    flush_file(tmp_working)
+    h_after = compute_file_sha256(tmp_working)
+
+    storage.stage_operation_stage_2(op_id, expected_after_hash=h_after)
+
+    import os
+    os.replace(str(tmp_working), str(working_file))
+    flush_file(working_file)
+
+    storage.create_checkpoint(
+        dataset_id=dataset_id,
+        state_index=next_state,
+        epoch_index=curr_epoch,
+        source_path=working_file,
+        checkpoints_dir=ds_paths["checkpoints_dir"],
+    )
+
+    combined_summary = f"Applied {len(req.actions)} formatting fixes: " + "; ".join(summaries[:3])
+    if len(summaries) > 3:
+        combined_summary += f" (+{len(summaries) - 3} more)"
+
+    with storage._get_connection() as conn:
+        conn.execute(
+            "UPDATE operations SET status = 'APPLIED', affected_rows = ?, summary = ? WHERE op_id = ?",
+            (total_affected, combined_summary, op_id),
+        )
+
+    updated_inspection = get_dataset_inspection_dict(
+        dataset_id,
+        workspace_id=current_user.workspace_id,
+        preloaded_df=storage_new_df,
+        preloaded_ds_row=ds_row,
+        preloaded_state=(next_state, curr_epoch),
+        preloaded_working_hash=h_after,
+    )
+    updated_inspection["operation_summary"] = combined_summary
+    updated_inspection["affected_row_count"] = total_affected
+    updated_inspection["batch_applied_count"] = len(req.actions)
 
     return SafeJSONResponse(status_code=status.HTTP_200_OK, content=updated_inspection)
 

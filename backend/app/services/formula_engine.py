@@ -18,7 +18,7 @@ import numpy as np
 
 from app.services.metadata_profile import fuzzy_match_column, generate_metadata_profile
 from app.services.advanced_kpi_interpreter import interpret_advanced_kpi_request, detect_currency_symbol
-from app.services.advanced_parsers import parse_advanced_datetime
+from app.services.advanced_parsers import parse_advanced_datetime, parse_datetime_series
 
 class FormulaExecutionError(Exception):
     """Raised when an approved calculation cannot be executed safely."""
@@ -1132,10 +1132,7 @@ def execute_kpi_calculation(
         else:
             work = filtered_df[[date_col, measure_col]].copy()
             if not pd.api.types.is_datetime64_any_dtype(work[date_col]):
-                work["_period_dt"] = pd.to_datetime(
-                    work[date_col].apply(lambda v: parse_advanced_datetime(v, dayfirst=False)),
-                    errors="coerce",
-                )
+                work["_period_dt"] = parse_datetime_series(work[date_col], dayfirst=False)
             else:
                 work["_period_dt"] = work[date_col]
             work["_val"] = pd.to_numeric(work[measure_col], errors="coerce")

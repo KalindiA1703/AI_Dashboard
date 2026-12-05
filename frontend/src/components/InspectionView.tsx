@@ -220,7 +220,21 @@ export const InspectionView: React.FC<InspectionViewProps> = ({
   const fetchQualityProfileWithKey = async (keyCol?: string) => {
     setIsLoadingIssues(true);
     try {
-      const activeKey = keyCol !== undefined ? keyCol : selectedKeyColumn;
+      let activeKey = keyCol !== undefined ? keyCol : selectedKeyColumn;
+
+      // Resolve probable key column before fetching so initial load only runs /profile once
+      if (initializedKeyDatasetRef.current !== inspection.dataset_id) {
+        initializedKeyDatasetRef.current = inspection.dataset_id;
+        if (!activeKey) {
+          const inspectionColNames = inspection.columns.map((c) => c.name);
+          const autoKey = inspectionColNames.find(isProbableKeyColumn);
+          if (autoKey) {
+            activeKey = autoKey;
+            setSelectedKeyColumn(autoKey);
+          }
+        }
+      }
+
       const url = activeKey
         ? `/api/datasets/${inspection.dataset_id}/profile?key_column=${encodeURIComponent(activeKey)}`
         : `/api/datasets/${inspection.dataset_id}/profile`;
@@ -234,25 +248,6 @@ export const InspectionView: React.FC<InspectionViewProps> = ({
             ? data.candidate_key_columns
             : inspection.columns.map((c) => c.name);
         setCandidateKeyColumns(cols);
-
-        // On initial load for a dataset, auto-check duplicates using the top probable ID column
-        if (initializedKeyDatasetRef.current !== inspection.dataset_id) {
-          initializedKeyDatasetRef.current = inspection.dataset_id;
-          const autoKey = cols.find(isProbableKeyColumn);
-          if (autoKey && !activeKey) {
-            setSelectedKeyColumn(autoKey);
-            const autoResp = await apiFetch(
-              `/api/datasets/${inspection.dataset_id}/profile?key_column=${encodeURIComponent(autoKey)}`
-            );
-            if (autoResp.ok) {
-              const autoData: QualityProfileResponse = await autoResp.json();
-              const autoIssues = autoData.issues || [];
-              applyLoadedIssues(autoData, autoIssues);
-              return;
-            }
-          }
-        }
-
         applyLoadedIssues(data, issues);
       }
     } catch {
@@ -364,7 +359,9 @@ export const InspectionView: React.FC<InspectionViewProps> = ({
           `✓ ${formatActionLabel(act)} applied (${updatedData.affected_row_count ?? currentIssue.affected_count} rows updated).`
         );
         onUpdateInspection(updatedData);
-        fetchAuditHistory();
+        if (updatedData.working_hash === inspection.working_hash) {
+          fetchAuditHistory();
+        }
       } else {
         const errJson = await resp.json();
         setActionError(errJson.detail || "Could not apply this fix.");
@@ -441,57 +438,53 @@ export const InspectionView: React.FC<InspectionViewProps> = ({
     setActionError(null);
     setActionSuccessMessage(null);
 
-    let appliedCount = 0;
-    let latestInspection: InspectionResponse | null = null;
-    const resolvedIds: string[] = [];
+    const actionsPayload = safeAutoFixIssues.map((issue) => ({
+      action: issue.recommended_actions[0].action,
+      params: { ...issue.recommended_actions[0].params },
+    }));
+    const resolvedIds = safeAutoFixIssues.map((issue) => issue.id);
 
     try {
-      for (const issue of safeAutoFixIssues) {
-        const act = issue.recommended_actions[0];
-        const resp = await apiFetch(`/api/datasets/${inspection.dataset_id}/clean/apply`, {
-          method: "POST",
-          headers: { "Content-Type": "application/json" },
-          body: JSON.stringify({
-            action: act.action,
-            params: { ...act.params },
-            approved: true
-          })
-        });
-        if (!resp.ok) {
-          const errJson = await resp.json();
-          setActionError(errJson.detail || `Stopped at "${issue.title}".`);
-          break;
-        }
-        latestInspection = await resp.json();
-        appliedCount += 1;
-        resolvedIds.push(issue.id);
+      const resp = await apiFetch(`/api/datasets/${inspection.dataset_id}/clean/apply-batch`, {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({
+          actions: actionsPayload,
+          approved: true,
+        }),
+      });
+
+      if (!resp.ok) {
+        const errJson = await resp.json().catch(() => ({}));
+        setActionError(errJson.detail || "Auto-fix could not be applied.");
+        return;
       }
 
-      if (resolvedIds.length > 0) {
-        resolvedIds.forEach((id) => lastResolvedIdsRef.current.push([id]));
-        setIssueStatuses((prev) => {
-          const next = { ...prev };
-          resolvedIds.forEach((id) => {
-            next[id] = "resolved";
-          });
-          return next;
+      const latestInspection: InspectionResponse = await resp.json();
+      lastResolvedIdsRef.current.push(resolvedIds);
+      setIssueStatuses((prev) => {
+        const next = { ...prev };
+        resolvedIds.forEach((id) => {
+          next[id] = "resolved";
         });
-      }
+        return next;
+      });
 
-      if (latestInspection) {
-        const remaining = actionableIssues.filter(
-          (issue) =>
-            !resolvedIds.includes(issue.id) &&
-            (issueStatuses[issue.id] || "pending") === "pending"
-        );
-        pendingTargetIdRef.current = remaining.length > 0 ? remaining[0].id : "__DONE__";
-        resetIssueTransientState();
-        onUpdateInspection(latestInspection);
+      const remaining = actionableIssues.filter(
+        (issue) =>
+          !resolvedIds.includes(issue.id) &&
+          (issueStatuses[issue.id] || "pending") === "pending"
+      );
+      pendingTargetIdRef.current = remaining.length > 0 ? remaining[0].id : "__DONE__";
+      resetIssueTransientState();
+      onUpdateInspection(latestInspection);
+      if (latestInspection.working_hash === inspection.working_hash) {
         fetchAuditHistory();
-        setActionSuccessMessage(
-          `✓ Fixed ${appliedCount} formatting issue${appliedCount === 1 ? "" : "s"} automatically.`
-        );
       }
+      const appliedCount = resolvedIds.length;
+      setActionSuccessMessage(
+        `✓ Fixed ${appliedCount} formatting issue${appliedCount === 1 ? "" : "s"} automatically.`
+      );
     } catch (err: any) {
       setActionError(`Connection error: ${err.message}`);
     } finally {
@@ -529,7 +522,9 @@ export const InspectionView: React.FC<InspectionViewProps> = ({
           `↺ Undid last change (${restoredData.state_index === 0 ? "back to Original File" : `${restoredData.state_index} fix(es) remaining`}).`
         );
         onUpdateInspection(restoredData);
-        fetchAuditHistory();
+        if (restoredData.working_hash === inspection.working_hash) {
+          fetchAuditHistory();
+        }
       } else {
         const errJson = await resp.json();
         setActionError(errJson.detail || "Undo failed.");
@@ -592,7 +587,9 @@ export const InspectionView: React.FC<InspectionViewProps> = ({
         setCurrentIssueIndex(0);
         onUpdateInspection(updated);
         setActionSuccessMessage(`Loaded sheet "${sheetName}".`);
-        await fetchQualityProfileWithKey("");
+        if (updated.working_hash === inspection.working_hash) {
+          await fetchQualityProfileWithKey("");
+        }
       } else {
         const err = await resp.json().catch(() => ({}));
         setActionError(err.detail || `Could not switch to sheet '${sheetName}'.`);
@@ -618,8 +615,10 @@ export const InspectionView: React.FC<InspectionViewProps> = ({
         const updated: InspectionResponse = await resp.json();
         onUpdateInspection(updated);
         setActionSuccessMessage(updated.operation_summary || "Transformation applied.");
-        await fetchQualityProfileWithKey(selectedKeyColumn);
-        await fetchAuditHistory();
+        if (updated.working_hash === inspection.working_hash) {
+          await fetchQualityProfileWithKey(selectedKeyColumn);
+          await fetchAuditHistory();
+        }
       } else {
         const err = await resp.json().catch(() => ({}));
         setActionError(err.detail || "Transformation failed.");

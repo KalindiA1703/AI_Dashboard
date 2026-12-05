@@ -258,18 +258,24 @@ class StorageEngine:
         source_size = source_path.stat().st_size
         if not self.check_physical_headroom(source_size):
             raise RuntimeError("Insufficient physical disk headroom for checkpoint creation.")
-        if not self.check_logical_quota(dataset_id, source_size):
-            raise RuntimeError(
-                f"Checkpoint quota of {settings.CHECKPOINT_QUOTA_BYTES // (1024*1024)} MiB exceeded."
-            )
-
-        shutil.copy2(str(source_path), str(target_path))
-        flush_file(target_path)
-        file_hash = compute_file_sha256(target_path)
-        size_bytes = target_path.stat().st_size
 
         now = datetime.now(timezone.utc).isoformat()
         with self._get_connection() as conn:
+            cur = conn.execute(
+                "SELECT COALESCE(SUM(size_bytes), 0) AS total_bytes FROM checkpoints WHERE dataset_id = ? AND is_active_branch = 1",
+                (dataset_id,),
+            )
+            current_total = cur.fetchone()[0]
+            if (current_total + source_size) > settings.CHECKPOINT_QUOTA_BYTES:
+                raise RuntimeError(
+                    f"Checkpoint quota of {settings.CHECKPOINT_QUOTA_BYTES // (1024*1024)} MiB exceeded."
+                )
+
+            shutil.copy2(str(source_path), str(target_path))
+            flush_file(target_path)
+            file_hash = compute_file_sha256(target_path)
+            size_bytes = target_path.stat().st_size
+
             conn.execute(
                 """
                 INSERT INTO checkpoints (id, dataset_id, state_index, epoch_index, filename, file_hash, size_bytes, is_active_branch, created_at)

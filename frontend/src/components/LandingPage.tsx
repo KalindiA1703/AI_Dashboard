@@ -330,7 +330,7 @@ export const LandingPage: React.FC<LandingPageProps> = ({ onGoToLogin }) => {
             </div>
             <div style={{ display: "grid", gridTemplateColumns: "repeat(auto-fit, minmax(200px, 1fr))", gap: "1rem" }}>
               {[
-                { step: "01", title: "Upload CSV or Excel", desc: "Supports up to 50 MiB & 50,000 rows with auto-encoding & multi-sheet support." },
+                { step: "01", title: "Upload CSV or Excel", desc: "Supports up to 50 MiB & 250,000 rows with auto-encoding & multi-sheet support." },
                 { step: "02", title: "Clean & Transform", desc: "Review highlighted data issues step-by-step with preview & unlimited Undo." },
                 { step: "03", title: "Pick Theme & KPIs", desc: "Choose from 5 executive themes and configure KPIs, charts, and slicers." },
                 { step: "04", title: "Present & Export", desc: "Filter interactively, present full-screen, or export clean CSV/XLSX/HTML." },
@@ -402,7 +402,7 @@ export const LandingPage: React.FC<LandingPageProps> = ({ onGoToLogin }) => {
                   Full testing access for individuals exploring local AI data cleaning & dashboards.
                 </p>
                 <ul style={{ listStyle: "none", display: "flex", flexDirection: "column", gap: "0.55rem", fontSize: "0.85rem", color: "var(--text-secondary)", marginBottom: "1.5rem" }}>
-                  <li>✓ CSV & Excel up to 50,000 rows</li>
+                  <li>✓ CSV & Excel up to 250,000 rows</li>
                   <li>✓ Standard + Auto Advanced Cleaning</li>
                   <li>✓ Smart Transform Coach & Full Undo</li>
                   <li>✓ AI KPI Builder & 5 Themes</li>

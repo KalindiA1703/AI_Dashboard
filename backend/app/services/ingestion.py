@@ -15,7 +15,7 @@ from app.core.security import validate_magic_bytes, set_file_readonly, SecurityV
 from app.services.complexity import analyze_dataset_complexity
 from app.services.decimal_check import validate_numeric_token, ExcessDecimalPrecisionError
 from app.services.normalization import disambiguate_headers
-from app.services.fingerprint import compute_logical_fingerprint
+from app.services.fingerprint import compute_dataframe_fingerprint
 from app.services.storage import StorageEngine, compute_file_sha256, flush_file
 from app.services.serialization import sanitize_dataframe_records, sanitize_for_json, sanitize_dataframe_for_storage
 
@@ -199,8 +199,7 @@ class IngestionService:
         from datetime import datetime, timezone
 
         canonical_headers = df.columns.tolist()
-        matrix = df.values.tolist()
-        logical_fingerprint = compute_logical_fingerprint(canonical_headers, matrix)
+        logical_fingerprint = compute_dataframe_fingerprint(df)
 
         dataset_id = existing_dataset_id or preset_dataset_id or str(uuid.uuid4())
         if existing_dataset_id and workspace_id is None:
@@ -412,7 +411,7 @@ class IngestionService:
                 row = row[:expected_width]
 
             for col_idx, cell_val in enumerate(row):
-                if col_idx in high_precision_col_indices:
+                if col_idx in high_precision_col_indices or len(cell_val) <= 15:
                     continue
                 col_name = raw_headers[col_idx]
                 try:
@@ -432,6 +431,12 @@ class IngestionService:
         # Conservative numeric inference (skip columns marked high_precision_text_cols to prevent precision loss)
         for col in canonical_headers:
             if col in high_precision_text_cols:
+                continue
+            # Fast gate: if first 50 non-empty values fail numeric conversion, the whole column will too
+            sample_vals = df[col].head(50)
+            try:
+                pd.to_numeric(sample_vals)
+            except (ValueError, TypeError):
                 continue
             try:
                 df[col] = pd.to_numeric(df[col])

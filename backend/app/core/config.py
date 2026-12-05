@@ -62,9 +62,9 @@ class Settings(BaseModel):
     AUTH_COOKIE_SAMESITE: str = os.getenv("AUTH_COOKIE_SAMESITE", "lax")
 
     # Ingestion limits (DL-015, NFR-001)
-    MAX_UPLOAD_BYTES: int = 50 * 1024 * 1024  # 50 MiB strict streaming limit
-    MAX_ROWS: int = 50_000                    # Provisional default row limit
-    MAX_COLUMNS: int = 100                    # Provisional default column limit
+    MAX_UPLOAD_BYTES: int = int(os.getenv("MAX_UPLOAD_BYTES", str(50 * 1024 * 1024)))  # 50 MiB strict streaming limit
+    MAX_ROWS: int = int(os.getenv("MAX_ROWS", "250000"))                               # Up to 250,000 rows supported efficiently
+    MAX_COLUMNS: int = int(os.getenv("MAX_COLUMNS", "150"))                            # Up to 150 columns
 
     # Checkpoint and storage limits (DL-013)
     CHECKPOINT_QUOTA_BYTES: int = 250 * 1024 * 1024  # 250 MiB logical quota for active branch

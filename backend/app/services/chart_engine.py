@@ -265,10 +265,16 @@ def _generate_heatmap_preview(
     points: List[Dict[str, Any]] = []
     try:
         if status_col and positive_val:
-            # Heatmap of Event / Attrition Rate %
-            cross = df.groupby([row_dim, col_dim], dropna=True)[status_col].apply(
-                lambda s: round((s.astype(str).str.strip().str.lower() == str(positive_val).strip().lower()).mean() * 100, 1)
-            ).reset_index(name="value")
+            # Heatmap of Event / Attrition Rate % (vectorized indicator mean)
+            pos_lower = str(positive_val).strip().lower()
+            is_pos = (df[status_col].astype(str).str.strip().str.lower() == pos_lower).astype(float) * 100.0
+            cross = (
+                df.assign(_pos_pct=is_pos)
+                .groupby([row_dim, col_dim], dropna=True)["_pos_pct"]
+                .mean()
+                .round(1)
+                .reset_index(name="value")
+            )
         elif metric_col and pd.api.types.is_numeric_dtype(df[metric_col]):
             cross = df.groupby([row_dim, col_dim], dropna=True)[metric_col].mean().reset_index(name="value")
             cross["value"] = cross["value"].round(2)

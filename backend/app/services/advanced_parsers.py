@@ -122,6 +122,28 @@ def looks_like_advanced_numeric(val: str) -> bool:
     return parse_advanced_numeric(val) is not None
 
 
+_SIMPLE_NUM_STRIP_RE = re.compile(r"[\s,$€£¥%]")
+
+
+def parse_numeric_series(series: pd.Series) -> pd.Series:
+    """Fast vectorized/memoized numeric parsing for large Series (handles currencies, Indian/Euro commas, units)."""
+    if pd.api.types.is_numeric_dtype(series):
+        return pd.to_numeric(series, errors="coerce").astype("float64")
+
+    uniques = series.dropna().unique()
+    if len(uniques) == 0:
+        return pd.Series(float("nan"), index=series.index, dtype="float64")
+
+    # Deduplicate unique values -> exact parse_advanced_numeric without repeating work on duplicate strings
+    lookup = {v: parse_advanced_numeric(v) for v in uniques}
+    return pd.to_numeric(series.map(lookup), errors="coerce").astype("float64")
+
+
+_DT_SENTINELS = {"nan", "nat", "none", "null", "na", "n/a", "-", "--"}
+_EXCEL_SERIAL_STR_RE = re.compile(r"\d{5}(?:\.\d+)?")
+_HAS_DIGIT_RE = re.compile(r"\d")
+
+
 def _normalize_year(yr_str: str) -> int:
     yr = int(yr_str)
     if yr < 100:
@@ -146,11 +168,11 @@ def parse_advanced_datetime(val: Any, dayfirst: bool = False) -> Optional[pd.Tim
         return None
 
     s = str(val).strip()
-    if not s or s.lower() in ("nan", "nat", "none", "null", "na", "n/a", "-", "--"):
+    if not s or s.lower() in _DT_SENTINELS:
         return None
 
     # Pure numeric string matching Excel serial range
-    if re.fullmatch(r"\d{5}(?:\.\d+)?", s):
+    if _EXCEL_SERIAL_STR_RE.fullmatch(s):
         num = float(s)
         if 20000 <= num <= 70000:
             return pd.Timestamp("1899-12-30") + pd.to_timedelta(num, unit="D")
@@ -189,6 +211,65 @@ def parse_advanced_datetime(val: Any, dayfirst: bool = False) -> Optional[pd.Tim
     return parsed
 
 
+def parse_datetime_series(series: pd.Series, dayfirst: bool = False) -> pd.Series:
+    """Fast vectorized/batch datetime parsing for large Series (standard, mixed, Excel serials, fiscal)."""
+    if pd.api.types.is_datetime64_any_dtype(series):
+        return series
+
+    if pd.api.types.is_numeric_dtype(series):
+        num_s = pd.to_numeric(series, errors="coerce")
+        valid_serial = (num_s >= 20000) & (num_s <= 70000)
+        out = pd.Series(pd.NaT, index=series.index, dtype="datetime64[ns]")
+        if valid_serial.any():
+            out.loc[valid_serial] = pd.Timestamp("1899-12-30") + pd.to_timedelta(
+                num_s.loc[valid_serial], unit="D"
+            )
+        return out
+
+    uniques = series.dropna().unique()
+    if len(uniques) == 0:
+        return pd.Series(pd.NaT, index=series.index, dtype="datetime64[ns]")
+
+    parsed_map: Dict[Any, Any] = {}
+    str_candidates: list[tuple[Any, str]] = []
+
+    for v in uniques:
+        if isinstance(v, pd.Timestamp):
+            parsed_map[v] = pd.NaT if pd.isna(v) else v
+        elif isinstance(v, (int, float)) and not isinstance(v, bool):
+            fv = float(v)
+            if not math.isnan(fv) and 20000 <= fv <= 70000:
+                parsed_map[v] = pd.Timestamp("1899-12-30") + pd.to_timedelta(fv, unit="D")
+            else:
+                parsed_map[v] = pd.NaT
+        else:
+            s = str(v).strip()
+            if not s or s.lower() in _DT_SENTINELS:
+                parsed_map[v] = pd.NaT
+            elif (
+                _EXCEL_SERIAL_STR_RE.fullmatch(s)
+                or FISCAL_QUARTER_RE.match(s)
+                or FISCAL_MONTH_RE.match(s)
+                or FISCAL_YEAR_RE.match(s)
+            ):
+                res = parse_advanced_datetime(v, dayfirst=dayfirst)
+                parsed_map[v] = pd.NaT if res is None else res
+            else:
+                str_candidates.append((v, s))
+
+    if str_candidates:
+        batch_dt = pd.to_datetime(
+            [s for _, s in str_candidates],
+            format="mixed",
+            dayfirst=dayfirst,
+            errors="coerce",
+        )
+        for (orig_v, _), dt_val in zip(str_candidates, batch_dt):
+            parsed_map[orig_v] = pd.NaT if pd.isna(dt_val) else dt_val
+
+    return pd.to_datetime(series.map(parsed_map), errors="coerce")
+
+
 def detect_date_column_profile(series: pd.Series, col_name: str) -> Optional[Dict[str, Any]]:
     """Inspect a non-datetime column to see if it holds unparsed dates, Excel serials, or fiscal periods."""
     if pd.api.types.is_datetime64_any_dtype(series):
@@ -225,8 +306,16 @@ def detect_date_column_profile(series: pd.Series, col_name: str) -> Optional[Dic
     if len(samples) < 3:
         return None
 
+    # Fast gate: dates/serials/fiscal periods always contain at least one digit
+    digit_samples = [s for s in samples if _HAS_DIGIT_RE.search(s)]
+    if len(digit_samples) < 3:
+        return None
+
     # Guard against pure numeric text columns (e.g., "100", "200") being parsed as dates unless Excel serial
-    numeric_like = sum(1 for s in samples if re.fullmatch(r"[+-]?\d+(?:\.\d+)?", s) and not (len(s) == 5 and 20000 <= int(float(s)) <= 70000))
+    numeric_like = sum(
+        1 for s in samples
+        if re.fullmatch(r"[+-]?\d+(?:\.\d+)?", s) and not (len(s) == 5 and 20000 <= int(float(s)) <= 70000)
+    )
     if numeric_like >= int(len(samples) * 0.5) and not has_date_keyword:
         return None
 
@@ -234,21 +323,37 @@ def detect_date_column_profile(series: pd.Series, col_name: str) -> Optional[Dic
     fiscal_hits = 0
     slash_dmy = 0
     slash_mdy = 0
+    has_slash_pattern = False
+    batch_candidates: list[str] = []
 
-    for val in samples:
+    for val in digit_samples:
         if FISCAL_QUARTER_RE.match(val) or FISCAL_MONTH_RE.match(val) or FISCAL_YEAR_RE.match(val):
             fiscal_hits += 1
             parsed_hits += 1
             continue
+        if _EXCEL_SERIAL_STR_RE.fullmatch(val):
+            num = float(val)
+            if 20000 <= num <= 70000:
+                parsed_hits += 1
+            continue
         m_slash = re.match(r"^(\d{1,2})[/-](\d{1,2})[/-](\d{2,4})$", val)
         if m_slash:
+            has_slash_pattern = True
             p1, p2 = int(m_slash.group(1)), int(m_slash.group(2))
             if p1 > 12 and p2 <= 12:
                 slash_dmy += 1
             elif p2 > 12 and p1 <= 12:
                 slash_mdy += 1
-        if parse_advanced_datetime(val, dayfirst=False) is not None or parse_advanced_datetime(val, dayfirst=True) is not None:
-            parsed_hits += 1
+        batch_candidates.append(val)
+
+    if batch_candidates:
+        dt_mdy = pd.to_datetime(batch_candidates, format="mixed", dayfirst=False, errors="coerce")
+        na_mask = dt_mdy.isna()
+        parsed_hits += int((~na_mask).sum())
+        if na_mask.any():
+            remaining = [val for val, is_na in zip(batch_candidates, na_mask) if is_na]
+            dt_dmy = pd.to_datetime(remaining, format="mixed", dayfirst=True, errors="coerce")
+            parsed_hits += int(dt_dmy.notna().sum())
 
     threshold = 0.55 if has_date_keyword else 0.75
     if parsed_hits >= max(3, int(len(samples) * threshold)):
@@ -256,9 +361,7 @@ def detect_date_column_profile(series: pd.Series, col_name: str) -> Optional[Dic
             "column": col_name,
             "matched_count": int(len(non_null)),
             "has_fiscal": fiscal_hits > 0,
-            "has_ambiguous_slash": (slash_dmy > 0 or slash_mdy > 0) or (
-                any(re.match(r"^\d{1,2}[/-]\d{1,2}[/-]\d{2,4}$", s) for s in samples)
-            ),
+            "has_ambiguous_slash": (slash_dmy > 0 or slash_mdy > 0) or has_slash_pattern,
             "has_excel_serial": False,
             "samples": samples[:3],
         }

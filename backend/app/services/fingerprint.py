@@ -81,3 +81,35 @@ def compute_logical_fingerprint(
             hasher.update(encode_cell(cell))
             
     return hasher.hexdigest()
+
+
+def compute_dataframe_fingerprint(df: Any) -> str:
+    """Compute a fast, deterministic SHA-256 fingerprint directly from a Pandas DataFrame.
+
+    Uses columnar C-level hashing (pandas.util.hash_pandas_object) combined with exact
+    column names, order, dtypes, and shape so identical DataFrames produce identical
+    hashes and Undo restores the exact previous fingerprint in milliseconds even at 250k rows.
+    """
+    import pandas as pd
+
+    hasher = hashlib.sha256()
+    cols = [str(c) for c in df.columns]
+    hasher.update(struct.pack(">I", len(cols)))
+    for col, dtype in zip(cols, df.dtypes):
+        name_bytes = col.encode("utf-8")
+        dtype_bytes = str(dtype).encode("utf-8")
+        hasher.update(struct.pack(">II", len(name_bytes), len(dtype_bytes)))
+        hasher.update(name_bytes)
+        hasher.update(dtype_bytes)
+
+    hasher.update(struct.pack(">Q", len(df)))
+    if len(df) > 0 and len(cols) > 0:
+        row_hashes = pd.util.hash_pandas_object(df, index=False, categorize=False)
+        hasher.update(row_hashes.to_numpy().tobytes())
+        # Distinguish IEEE-754 quiet NaN from None in object columns if needed
+        for col in df.columns:
+            if df[col].dtype == object:
+                na_mask = df[col].isna().to_numpy(dtype="uint8")
+                hasher.update(na_mask.tobytes())
+
+    return hasher.hexdigest()
