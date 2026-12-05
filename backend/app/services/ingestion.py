@@ -264,7 +264,7 @@ class IngestionService:
                     ),
                 )
 
-        # Create Initial State 0 Checkpoint (DL-012)
+        # Create Initial State 0 Checkpoint (DL-012) & durable DB blob backup
         self.storage.create_checkpoint(
             dataset_id,
             state_index=0,
@@ -272,6 +272,7 @@ class IngestionService:
             source_path=working_file,
             checkpoints_dir=ds_paths["checkpoints_dir"],
         )
+        self.storage.save_working_blob(dataset_id, working_file)
 
         row_count = len(df)
         column_metrics = []

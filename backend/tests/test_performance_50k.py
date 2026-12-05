@@ -113,6 +113,51 @@ def test_50k_row_upload_profile_clean_batch_and_undo():
     assert u2.json()["logical_fingerprint"] == state0_fp
 
 
+def test_working_file_auto_restores_from_db_after_ephemeral_disk_wipe():
+    """Simulate container restart wiping local working.parquet and verify transparent DB restore."""
+    from app.services.storage import StorageEngine
+
+    csv_bytes = (
+        "Delivery_person_ID,City,Amount\n"
+        "DP-01,Metro,100\n"
+        "DP-02,Urban,200\n"
+        "DP-01,Metro,150\n"
+    ).encode("utf-8")
+    up = client.post(
+        "/api/datasets/upload",
+        files={"file": ("restore_test.csv", io.BytesIO(csv_bytes), "text/csv")},
+        data={"dataset_name": "Restore Test"},
+    )
+    assert up.status_code == 201
+    ds_id = up.json()["dataset_id"]
+
+    working_file = StorageEngine().get_dataset_paths(ds_id)["working_file"]
+    assert working_file.exists()
+
+    # Simulate ephemeral Render disk wipe
+    working_file.unlink()
+    assert not working_file.exists()
+
+    # Subsequent KPI calculation & CSV export must transparently restore working_file from DB
+    kpi_resp = client.post(
+        f"/api/datasets/{ds_id}/kpis/calculate",
+        json={
+            "formula_spec": {
+                "formula": "sum",
+                "field_mappings": {"measure_column": "Amount"},
+            },
+            "approved": True,
+        },
+    )
+    assert kpi_resp.status_code == 200, kpi_resp.text
+    assert kpi_resp.json()["raw_value"] == 450.0
+    assert working_file.exists()
+
+    export_resp = client.get(f"/api/datasets/{ds_id}/export?format=csv")
+    assert export_resp.status_code == 200
+    assert b"Delivery_person_ID,City,Amount" in export_resp.content
+
+
 def test_date_strings_not_merged_as_fuzzy_category_variants():
     """Verify date strings like '13-03-2022' and '15-03-2022' are never flagged as fuzzy category typos."""
     from app.services.cleaning import profile_data_quality

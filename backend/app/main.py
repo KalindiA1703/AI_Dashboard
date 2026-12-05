@@ -280,9 +280,13 @@ def _require_dataset_workspace_paths(
 ) -> tuple[Dict[str, Any], Dict[str, Path]]:
     """Verify dataset ownership and return (dataset_row, isolated_paths)."""
     ds_row = assert_dataset_access(dataset_id, current_user)
-    ds_paths = StorageEngine().get_dataset_paths(dataset_id, workspace_id=current_user.workspace_id)
-    if not ds_paths["working_file"].exists():
-        raise HTTPException(status_code=404, detail="Dataset working file not found.")
+    storage = StorageEngine()
+    ds_paths = storage.get_dataset_paths(dataset_id, workspace_id=current_user.workspace_id)
+    if not storage.restore_working_blob_if_missing(dataset_id, ds_paths["working_file"]):
+        raise HTTPException(
+            status_code=404,
+            detail="Dataset working file was cleared during a server restart. Please re-upload your file once — newly uploaded files are now preserved automatically across restarts.",
+        )
     return ds_row, ds_paths
 
 
@@ -305,8 +309,11 @@ def get_dataset_inspection_dict(
     ds_paths = storage.get_dataset_paths(dataset_id, workspace_id=workspace_id or ds_row.get("workspace_id"))
     working_file = ds_paths["working_file"]
     if preloaded_df is None:
-        if not working_file.exists():
-            raise HTTPException(status_code=404, detail="Dataset working file not found.")
+        if not storage.restore_working_blob_if_missing(dataset_id, working_file):
+            raise HTTPException(
+                status_code=404,
+                detail="Dataset working file was cleared during a server restart. Please re-upload your file once — newly uploaded files are now preserved automatically across restarts.",
+            )
         df = pd.read_parquet(working_file)
     else:
         df = preloaded_df
@@ -587,7 +594,7 @@ def apply_cleaning_operation(
     os.replace(str(tmp_working), str(working_file))
     flush_file(working_file)
 
-    # 5. Create durable checkpoint snapshot for the new state inside isolated workspace dir
+    # 5. Create durable checkpoint snapshot and persist active working blob in DB
     storage.create_checkpoint(
         dataset_id=dataset_id,
         state_index=next_state,
@@ -595,6 +602,7 @@ def apply_cleaning_operation(
         source_path=working_file,
         checkpoints_dir=ds_paths["checkpoints_dir"],
     )
+    storage.save_working_blob(dataset_id, working_file)
 
     # 6. Mark operation APPLIED with affected row count and summary
     with storage._get_connection() as conn:
@@ -697,6 +705,7 @@ def apply_cleaning_batch(
         source_path=working_file,
         checkpoints_dir=ds_paths["checkpoints_dir"],
     )
+    storage.save_working_blob(dataset_id, working_file)
 
     combined_summary = f"Applied {len(req.actions)} formatting fixes: " + "; ".join(summaries[:3])
     if len(summaries) > 3:
@@ -741,6 +750,7 @@ def undo_dataset_operation(
             working_file,
             checkpoints_dir=ds_paths["checkpoints_dir"],
         )
+        storage.save_working_blob(dataset_id, working_file)
     except ValueError as e:
         raise HTTPException(status_code=400, detail=str(e))
     except RuntimeError as e:

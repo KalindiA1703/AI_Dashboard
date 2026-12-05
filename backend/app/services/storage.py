@@ -168,6 +168,48 @@ class StorageEngine:
                 (meta_json, dataset_id),
             )
 
+    def save_working_blob(self, dataset_id: str, working_path: Path) -> None:
+        """Persist active working.parquet bytes in DB so ephemeral container restarts never lose data."""
+        if not working_path.exists():
+            return
+        max_blob_bytes = 35 * 1024 * 1024  # Guard against oversized DB row payloads
+        if working_path.stat().st_size > max_blob_bytes:
+            return
+        raw_bytes = working_path.read_bytes()
+        now_str = datetime.now(timezone.utc).isoformat()
+        with self._get_connection() as conn:
+            conn.execute(
+                """
+                INSERT INTO dataset_blobs (dataset_id, working_parquet, updated_at)
+                VALUES (?, ?, ?)
+                ON CONFLICT(dataset_id) DO UPDATE SET
+                    working_parquet = excluded.working_parquet,
+                    updated_at = excluded.updated_at
+                """,
+                (dataset_id, raw_bytes, now_str),
+            )
+
+    def restore_working_blob_if_missing(self, dataset_id: str, working_path: Path) -> bool:
+        """Restore working.parquet from durable DB blob if ephemeral local disk was wiped."""
+        if working_path.exists():
+            return True
+        with self._get_connection() as conn:
+            row = conn.execute(
+                "SELECT working_parquet FROM dataset_blobs WHERE dataset_id = ?",
+                (dataset_id,),
+            ).fetchone()
+        if not row or not row.get("working_parquet"):
+            return False
+
+        raw_bytes = bytes(row["working_parquet"])
+        working_path.parent.mkdir(parents=True, exist_ok=True)
+        tmp_path = working_path.with_suffix(".tmp")
+        tmp_path.write_bytes(raw_bytes)
+        flush_file(tmp_path)
+        os.replace(str(tmp_path), str(working_path))
+        flush_file(working_path)
+        return True
+
     def check_physical_headroom(self, working_file_size: int) -> bool:
         """Verify physical filesystem free space exceeds required safety buffer.
 
