@@ -2,7 +2,7 @@
 
 import difflib
 import re
-from typing import Any, Dict, List
+from typing import Any, Dict, List, Optional
 
 import pandas as pd
 
@@ -20,23 +20,39 @@ def is_region_code_column(series: pd.Series) -> bool:
     return len(vals.intersection(REGION_CODES)) >= 1
 
 
-def run_advanced_quality_checks(df: pd.DataFrame) -> List[Dict[str, Any]]:
+DATE_LIKE_VAL_RE = re.compile(r"^\d{1,4}[-/:.]\d{1,2}(?:[-/:.]\d{1,4})?(?:\s+\d{1,2}:\d{2}(?::\d{2})?)?$")
+DATE_COL_NAME_WORDS = ("date", "time", "day", "month", "year", "timestamp", "created", "updated")
+
+
+def run_advanced_quality_checks(
+    df: pd.DataFrame,
+    text_col_cache: Optional[Dict[str, Dict[str, Any]]] = None,
+) -> List[Dict[str, Any]]:
     """Run deep quality checks (control chars, fuzzy categories, mixed booleans, date bounds, ts gaps)."""
     issues: List[Dict[str, Any]] = []
     total_rows = len(df)
     if total_rows == 0:
         return issues
 
-    # 1. Hidden Control Characters, NBSP, and Internal Multi-Spaces
+    # 1. Hidden Control Characters, NBSP, and Internal Multi-Spaces (evaluated on unique strings for O(uniques) speed)
     for col in df.columns:
         if df[col].dtype == object or str(df[col].dtype) == "string":
-            s = df[col].dropna().astype(str)
-            if s.empty:
-                continue
-            bad_mask = s.str.contains(CONTROL_OR_NBSP_RE, regex=True) | s.str.strip().str.contains(MULTI_SPACE_RE, regex=True)
-            bad_count = int(bad_mask.sum())
-            if bad_count > 0:
-                samples = [repr(v) for v in s[bad_mask].head(3).tolist()]
+            cache = text_col_cache.get(col) if text_col_cache else None
+            if cache is not None:
+                if cache.get("empty"):
+                    continue
+                s = cache["str_raw"]
+            else:
+                s = df[col].dropna().astype(str)
+                if s.empty:
+                    continue
+            raw_vc = s.value_counts()
+            unique_s = raw_vc.index.to_series()
+            bad_mask = unique_s.str.contains(CONTROL_OR_NBSP_RE, regex=True) | unique_s.str.strip().str.contains(MULTI_SPACE_RE, regex=True)
+            if bad_mask.any():
+                bad_keys = unique_s[bad_mask]
+                bad_count = int(raw_vc.loc[bad_keys].sum())
+                samples = [repr(v) for v in bad_keys.head(3).tolist()]
                 issues.append({
                     "id": f"issue_control_multispace_{col}",
                     "category": "encoding_whitespace",
@@ -70,11 +86,22 @@ def run_advanced_quality_checks(df: pd.DataFrame) -> List[Dict[str, Any]]:
     # 2. Mixed Boolean Formats (e.g. Yes / Y / true / 1 in same column)
     for col in df.columns:
         if df[col].dtype == object or str(df[col].dtype) == "string":
-            s = df[col].dropna().astype(str).str.strip()
-            s = s[s != ""]
-            if s.empty:
-                continue
-            unique_vals = s.unique().tolist()
+            cache = text_col_cache.get(col) if text_col_cache else None
+            if cache is not None:
+                if cache.get("empty"):
+                    continue
+                vc = cache["vc"]
+                if vc.empty:
+                    continue
+                unique_vals = [str(v) for v in vc.index.tolist()]
+                non_empty_len = int(vc.sum())
+            else:
+                s = df[col].dropna().astype(str).str.strip()
+                s = s[s != ""]
+                if s.empty:
+                    continue
+                unique_vals = s.unique().tolist()
+                non_empty_len = int(len(s))
             if 2 <= len(unique_vals) <= 10:
                 lower_vals = [v.lower() for v in unique_vals]
                 all_bool = all(v in BOOLEAN_TRUE_TOKENS or v in BOOLEAN_FALSE_TOKENS for v in lower_vals)
@@ -95,7 +122,7 @@ def run_advanced_quality_checks(df: pd.DataFrame) -> List[Dict[str, Any]]:
                             "title": f"Inconsistent Yes/No Boolean Variants in '{col}'",
                             "severity": "confirmed_issue",
                             "affected_column": col,
-                            "affected_count": int(len(s)),
+                            "affected_count": non_empty_len,
                             "detection_rule": "Detects mixed boolean tokens (Yes/No, Y/N, True/False, 1/0) in the same column.",
                             "limitations": "Assumes 1/0 and Y/N represent Yes/No flags.",
                             "description": f"Column '{col}' mixes multiple boolean styles ({', '.join(unique_vals[:5])}).",
@@ -122,13 +149,29 @@ def run_advanced_quality_checks(df: pd.DataFrame) -> List[Dict[str, Any]]:
     # 3. Fuzzy Near-Duplicate Category Clustering (only low-cardinality category columns: 2..80)
     for col in df.columns:
         if df[col].dtype == object or str(df[col].dtype) == "string":
-            s = df[col].dropna().astype(str).str.strip()
-            s = s[s != ""]
-            if len(s) < 4:
+            # Never merge date/time/ID columns as fuzzy category typos
+            if any(w in col.lower() for w in DATE_COL_NAME_WORDS):
                 continue
-            counts = s.value_counts()
-            unique_vals = counts.index.tolist()
+            cache = text_col_cache.get(col) if text_col_cache else None
+            if cache is not None:
+                if cache.get("empty"):
+                    continue
+                counts = cache["vc"]
+                if int(counts.sum()) < 4:
+                    continue
+            else:
+                s = df[col].dropna().astype(str).str.strip()
+                s = s[s != ""]
+                if len(s) < 4:
+                    continue
+                counts = s.value_counts()
+            unique_vals = [str(v) for v in counts.index.tolist()]
             if not (2 <= len(unique_vals) <= 80):
+                continue
+
+            # Skip columns whose values are date/time/numeric strings (e.g. "13-03-2022", "15-03-2022")
+            date_like_hits = sum(1 for v in unique_vals[:20] if DATE_LIKE_VAL_RE.match(v))
+            if date_like_hits >= max(2, int(min(20, len(unique_vals)) * 0.5)):
                 continue
 
             # Skip if already all boolean (handled above)
@@ -171,7 +214,7 @@ def run_advanced_quality_checks(df: pd.DataFrame) -> List[Dict[str, Any]]:
                     clusters_preview.append(f"{' / '.join(group)} -> {canonical}")
 
             if mapping:
-                affected_rows = int(s.isin(list(mapping.keys())).sum())
+                affected_rows = int(counts.loc[list(mapping.keys())].sum())
                 issues.append({
                     "id": f"issue_fuzzy_categories_{col}",
                     "category": "fuzzy_category_variants",

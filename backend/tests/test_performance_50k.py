@@ -66,7 +66,9 @@ def test_50k_row_upload_profile_clean_batch_and_undo():
     )
     dt_secs = time.perf_counter() - t2
     assert dt_resp.status_code == 200, dt_resp.text
-    assert dt_resp.json()["state_index"] == 1
+    dt_data = dt_resp.json()
+    assert dt_data["state_index"] == 1
+    assert "quality_profile" in dt_data
     assert dt_secs < 10.0, f"50k datetime convert took too long: {dt_secs:.2f}s"
 
     # Batch apply whitespace + numeric conversion in one pass
@@ -86,15 +88,41 @@ def test_50k_row_upload_profile_clean_batch_and_undo():
     batch_data = batch_resp.json()
     assert batch_data["state_index"] == 2
     assert batch_data["batch_applied_count"] == 2
+    assert "quality_profile" in batch_data
     assert batch_data["sample_rows"][0]["Region"] == "North"
     assert isinstance(batch_data["sample_rows"][0]["Revenue_Text"], float)
     assert batch_secs < 10.0, f"50k batch apply took too long: {batch_secs:.2f}s"
+
+    # Verify streaming Excel and CSV export on 50k rows
+    xlsx_resp = client.get(f"/api/datasets/{ds_id}/export?format=xlsx")
+    assert xlsx_resp.status_code == 200
+    assert xlsx_resp.content[:2] == b"PK"
+
+    csv_resp = client.get(f"/api/datasets/{ds_id}/export?format=csv")
+    assert csv_resp.status_code == 200
+    assert b"Order_ID,Order_Date,Region,Revenue_Text,Units" in csv_resp.content[:200]
 
     # Undo twice -> restores exact state 0 fingerprint
     u1 = client.post(f"/api/datasets/{ds_id}/undo")
     assert u1.status_code == 200
     assert u1.json()["state_index"] == 1
+    assert "quality_profile" in u1.json()
     u2 = client.post(f"/api/datasets/{ds_id}/undo")
     assert u2.status_code == 200
     assert u2.json()["state_index"] == 0
     assert u2.json()["logical_fingerprint"] == state0_fp
+
+
+def test_date_strings_not_merged_as_fuzzy_category_variants():
+    """Verify date strings like '13-03-2022' and '15-03-2022' are never flagged as fuzzy category typos."""
+    from app.services.cleaning import profile_data_quality
+
+    df = pd.DataFrame({
+        "Order_Date": ["13-03-2022", "15-03-2022", "15-03-2022", "03-04-2022", "05-04-2022", "19-03-2022"],
+        "Delivery_Date": ["13-03-2022", "15-03-2022", "15-03-2022", "03-04-2022", "05-04-2022", "19-03-2022"],
+        "City": ["Metro", "Metro", "Urban", "Urban", "Metro", "Urban"],
+    })
+    issues = profile_data_quality(df, mode="advanced")
+    fuzzy_ids = {i["id"] for i in issues if i["category"] == "fuzzy_category_variants"}
+    assert "issue_fuzzy_categories_Order_Date" not in fuzzy_ids
+    assert "issue_fuzzy_categories_Delivery_Date" not in fuzzy_ids

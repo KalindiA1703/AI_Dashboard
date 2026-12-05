@@ -41,6 +41,7 @@ def profile_data_quality(
     df: pd.DataFrame,
     key_column: Optional[str] = None,
     mode: str = "standard",
+    precomputed_dup_count: Optional[int] = None,
 ) -> List[Dict[str, Any]]:
     """Detect and report comprehensive data quality issues with explainable rules, examples, and recommendations."""
     issues: List[Dict[str, Any]] = []
@@ -94,7 +95,7 @@ def profile_data_quality(
             })
 
     # 1. Exact Duplicate Rows (Confirmed issue - evaluated if no unique identifier duplicates found)
-    dup_count = int(df.duplicated().sum())
+    dup_count = precomputed_dup_count if precomputed_dup_count is not None else int(df.duplicated().sum())
     if dup_count > 0 and key_dups == 0:
         dup_mask = df.duplicated(keep="first")
         sample_dups = df[dup_mask].head(3).to_dict(orient="records")
@@ -753,13 +754,18 @@ def profile_data_quality(
                 "recommended_actions": date_actions,
             })
 
-        issues.extend(run_advanced_quality_checks(df))
+        issues.extend(run_advanced_quality_checks(df, text_col_cache=text_col_cache))
 
     return issues
 
-def get_profiling_report(df: pd.DataFrame, key_column: Optional[str] = None, mode: str = "standard") -> Dict[str, Any]:
+def get_profiling_report(
+    df: pd.DataFrame,
+    key_column: Optional[str] = None,
+    mode: str = "standard",
+    precomputed_issues: Optional[List[Dict[str, Any]]] = None,
+) -> Dict[str, Any]:
     """Return comprehensive data quality report including issues, checks performed, and limitations."""
-    issues = profile_data_quality(df, key_column=key_column, mode=mode)
+    issues = precomputed_issues if precomputed_issues is not None else profile_data_quality(df, key_column=key_column, mode=mode)
 
     candidate_key_columns = [
         c for c in df.columns

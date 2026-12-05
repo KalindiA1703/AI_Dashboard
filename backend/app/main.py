@@ -267,10 +267,12 @@ class CleaningApplyRequest(BaseModel):
     action: str
     params: Dict[str, Any] = Field(default_factory=dict)
     approved: bool = False
+    key_column: Optional[str] = None
 
 class CleaningBatchApplyRequest(BaseModel):
     actions: List[CleaningPreviewRequest]
     approved: bool = False
+    key_column: Optional[str] = None
 
 def _require_dataset_workspace_paths(
     dataset_id: str,
@@ -291,6 +293,8 @@ def get_dataset_inspection_dict(
     preloaded_ds_row: Optional[Dict[str, Any]] = None,
     preloaded_state: Optional[tuple[int, int]] = None,
     preloaded_working_hash: Optional[str] = None,
+    key_column: Optional[str] = None,
+    include_profile: bool = False,
 ) -> Dict[str, Any]:
     """Helper to compute inspection dictionary for current working dataset."""
     storage = StorageEngine()
@@ -337,8 +341,13 @@ def get_dataset_inspection_dict(
     saved_mode = ds_row["analysis_mode"] if "analysis_mode" in ds_keys and ds_row["analysis_mode"] else "standard"
     raw_meta = ds_row["ingestion_meta"] if "ingestion_meta" in ds_keys else None
 
-    # Generate quality issues using active mode
-    issues = profile_data_quality(df, mode=saved_mode)
+    # Generate quality issues using active mode (reuse duplicate count to avoid scanning twice)
+    issues = profile_data_quality(
+        df,
+        key_column=key_column,
+        mode=saved_mode,
+        precomputed_dup_count=duplicate_rows_count,
+    )
     parsed_meta: Dict[str, Any] = {}
     if raw_meta:
         try:
@@ -352,7 +361,7 @@ def get_dataset_inspection_dict(
     )
     complexity_profile["active_mode"] = saved_mode
 
-    return sanitize_for_json({
+    payload: Dict[str, Any] = {
         "dataset_id": dataset_id,
         "dataset_name": ds_row["name"],
         "original_filename": ds_row["original_filename"],
@@ -381,7 +390,17 @@ def get_dataset_inspection_dict(
         "available_sheets": parsed_meta.get("available_sheets", []),
         "selected_sheet": parsed_meta.get("selected_sheet"),
         "ingestion_meta": parsed_meta,
-    })
+    }
+    if include_profile:
+        report = get_profiling_report(
+            df,
+            key_column=key_column,
+            mode=saved_mode,
+            precomputed_issues=issues,
+        )
+        payload["quality_profile"] = {"dataset_id": dataset_id, "analysis_mode": saved_mode, **report}
+
+    return sanitize_for_json(payload)
 
 class DatasetModeRequest(BaseModel):
     mode: str  # "standard" | "advanced"
@@ -592,6 +611,8 @@ def apply_cleaning_operation(
         preloaded_ds_row=ds_row,
         preloaded_state=(next_state, curr_epoch),
         preloaded_working_hash=h_after,
+        key_column=req.key_column,
+        include_profile=True,
     )
     updated_inspection["operation_summary"] = summary
     updated_inspection["affected_row_count"] = affected_count
@@ -694,6 +715,8 @@ def apply_cleaning_batch(
         preloaded_ds_row=ds_row,
         preloaded_state=(next_state, curr_epoch),
         preloaded_working_hash=h_after,
+        key_column=req.key_column,
+        include_profile=True,
     )
     updated_inspection["operation_summary"] = combined_summary
     updated_inspection["affected_row_count"] = total_affected
@@ -704,6 +727,7 @@ def apply_cleaning_batch(
 @app.post("/api/datasets/{dataset_id}/undo")
 def undo_dataset_operation(
     dataset_id: str,
+    key_column: Optional[str] = None,
     current_user: AuthenticatedUser = Depends(get_current_user),
 ):
     """Revert the working dataset to the previous verified checkpoint."""
@@ -723,7 +747,10 @@ def undo_dataset_operation(
         raise HTTPException(status_code=500, detail=str(e))
 
     updated_inspection = get_dataset_inspection_dict(
-        dataset_id, workspace_id=current_user.workspace_id
+        dataset_id,
+        workspace_id=current_user.workspace_id,
+        key_column=key_column,
+        include_profile=True,
     )
     updated_inspection["undo_info"] = undo_res
     return SafeJSONResponse(status_code=status.HTTP_200_OK, content=updated_inspection)
@@ -757,16 +784,34 @@ def export_dataset(
 
     fmt = format.lower().strip()
     if fmt in ["xlsx", "excel"]:
+        import openpyxl
+
         buf = io.BytesIO()
-        with pd.ExcelWriter(buf, engine="openpyxl") as writer:
-            df.to_excel(writer, index=False, sheet_name="Cleaned Data")
+        wb = openpyxl.Workbook(write_only=True)
+        ws = wb.create_sheet(title="Cleaned Data")
+        ws.append([str(c) for c in df.columns])
+
+        col_lists = []
+        for col in df.columns:
+            s = df[col]
+            if isinstance(s.dtype, pd.DatetimeTZDtype):
+                s = s.dt.tz_localize(None)
+            if pd.api.types.is_datetime64_any_dtype(s):
+                col_lists.append([None if pd.isna(v) else v.to_pydatetime() for v in s])
+            else:
+                # Convert NaN/pd.NA to None for clean Excel empty cells
+                col_lists.append(s.astype(object).where(s.notna(), None).tolist())
+
+        for row in zip(*col_lists):
+            ws.append(list(row))
+
+        wb.save(buf)
         buf.seek(0)
         filename = f"cleaned_{clean_stem}_state{state_index}.xlsx"
         media_type = "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet"
     elif fmt == "csv":
         buf = io.BytesIO()
-        csv_str = df.to_csv(index=False)
-        buf.write(csv_str.encode("utf-8-sig"))
+        df.to_csv(buf, index=False, encoding="utf-8-sig")
         buf.seek(0)
         filename = f"cleaned_{clean_stem}_state{state_index}.csv"
         media_type = "text/csv; charset=utf-8"

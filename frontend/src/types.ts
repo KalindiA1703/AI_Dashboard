@@ -127,6 +127,7 @@ export interface InspectionResponse {
   available_sheets?: string[];
   selected_sheet?: string | null;
   ingestion_meta?: Record<string, any>;
+  quality_profile?: QualityProfileResponse;
 }
 
 export interface QualityProfileResponse {

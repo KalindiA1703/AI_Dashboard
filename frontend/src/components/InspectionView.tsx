@@ -58,6 +58,7 @@ export const InspectionView: React.FC<InspectionViewProps> = ({
   const initializedKeyDatasetRef = useRef<string | null>(null);
   const pendingTargetIdRef = useRef<string | null>(null);
   const lastResolvedIdsRef = useRef<string[][]>([]);
+  const skipNextProfileHashRef = useRef<string | null>(null);
 
   // Solution Execution & Optional Custom/Preview Controls
   const [applyingActionKey, setApplyingActionKey] = useState<string | null>(null);
@@ -83,6 +84,8 @@ export const InspectionView: React.FC<InspectionViewProps> = ({
   const [isReparsing, setIsReparsing] = useState(false);
   const [showTransformLab, setShowTransformLab] = useState(false);
   const [isApplyingTransform, setIsApplyingTransform] = useState(false);
+  const [downloadingFormat, setDownloadingFormat] = useState<"xlsx" | "csv" | null>(null);
+  const [downloadError, setDownloadError] = useState<string | null>(null);
 
   const stateIndex = inspection.state_index ?? 0;
   const activeMode = inspection.analysis_mode || inspection.complexity_profile?.active_mode || "standard";
@@ -172,27 +175,35 @@ export const InspectionView: React.FC<InspectionViewProps> = ({
   };
 
   const handleDownloadCleanedReport = async (format: "xlsx" | "csv" = "xlsx") => {
+    if (downloadingFormat) return;
+    setDownloadingFormat(format);
+    setDownloadError(null);
+    setActionError(null);
     try {
       const resp = await apiFetch(`/api/datasets/${inspection.dataset_id}/export?format=${format}`);
       if (!resp.ok) {
         const err = await resp.json().catch(() => ({}));
-        setActionError(err.detail || `Export failed (HTTP ${resp.status})`);
+        const msg = err.detail || `Export failed (HTTP ${resp.status})`;
+        setDownloadError(msg);
+        setActionError(msg);
         return;
       }
       const blob = await resp.blob();
       const blobUrl = URL.createObjectURL(blob);
       const link = document.createElement("a");
       link.href = blobUrl;
-      link.setAttribute(
-        "download",
-        `cleaned_${inspection.original_filename.replace(/\.[^/.]+$/, "")}_state${stateIndex}.${format}`
-      );
+      const baseName = (inspection.original_filename || inspection.dataset_name || "dataset").replace(/\.[^/.]+$/, "");
+      link.setAttribute("download", `cleaned_${baseName}_state${stateIndex}.${format}`);
       document.body.appendChild(link);
       link.click();
       document.body.removeChild(link);
-      URL.revokeObjectURL(blobUrl);
+      setTimeout(() => URL.revokeObjectURL(blobUrl), 10000);
     } catch (err: any) {
-      setActionError(err?.message || "Failed to download cleaned export.");
+      const msg = err?.message || "Failed to download cleaned export.";
+      setDownloadError(msg);
+      setActionError(msg);
+    } finally {
+      setDownloadingFormat(null);
     }
   };
 
@@ -291,7 +302,11 @@ export const InspectionView: React.FC<InspectionViewProps> = ({
   };
 
   useEffect(() => {
-    fetchQualityProfileWithKey();
+    if (skipNextProfileHashRef.current && skipNextProfileHashRef.current === inspection.working_hash) {
+      skipNextProfileHashRef.current = null;
+    } else {
+      fetchQualityProfileWithKey();
+    }
     fetchAuditHistory();
   }, [inspection.dataset_id, inspection.working_hash]);
 
@@ -344,7 +359,8 @@ export const InspectionView: React.FC<InspectionViewProps> = ({
         body: JSON.stringify({
           action: act.action,
           params,
-          approved: true
+          approved: true,
+          key_column: selectedKeyColumn || undefined,
         })
       });
 
@@ -355,6 +371,17 @@ export const InspectionView: React.FC<InspectionViewProps> = ({
         const next = findNextPendingActionable(currentIssue.id);
         pendingTargetIdRef.current = next ? next.id : "__DONE__";
         resetIssueTransientState();
+        if (updatedData.quality_profile) {
+          skipNextProfileHashRef.current = updatedData.working_hash;
+          const profileIssues = updatedData.quality_profile.issues || [];
+          const cols =
+            updatedData.quality_profile.candidate_key_columns &&
+            updatedData.quality_profile.candidate_key_columns.length > 0
+              ? updatedData.quality_profile.candidate_key_columns
+              : updatedData.columns.map((c) => c.name);
+          setCandidateKeyColumns(cols);
+          applyLoadedIssues(updatedData.quality_profile, profileIssues);
+        }
         setActionSuccessMessage(
           `✓ ${formatActionLabel(act)} applied (${updatedData.affected_row_count ?? currentIssue.affected_count} rows updated).`
         );
@@ -423,7 +450,7 @@ export const InspectionView: React.FC<InspectionViewProps> = ({
   };
 
   const handleSolutionCardClick = (act: CleaningAction) => {
-    if (Boolean(applyingActionKey) || isAutoFixing) return;
+    if (Boolean(applyingActionKey) || isAutoFixing || isLoadingIssues) return;
     if (act.is_destructive) {
       setPendingDestructiveAction(act);
       return;
@@ -432,7 +459,7 @@ export const InspectionView: React.FC<InspectionViewProps> = ({
   };
 
   const handleAutoFixSafeIssues = async () => {
-    if (safeAutoFixIssues.length === 0) return;
+    if (safeAutoFixIssues.length === 0 || isLoadingIssues) return;
 
     setIsAutoFixing(true);
     setActionError(null);
@@ -451,6 +478,7 @@ export const InspectionView: React.FC<InspectionViewProps> = ({
         body: JSON.stringify({
           actions: actionsPayload,
           approved: true,
+          key_column: selectedKeyColumn || undefined,
         }),
       });
 
@@ -477,6 +505,17 @@ export const InspectionView: React.FC<InspectionViewProps> = ({
       );
       pendingTargetIdRef.current = remaining.length > 0 ? remaining[0].id : "__DONE__";
       resetIssueTransientState();
+      if (latestInspection.quality_profile) {
+        skipNextProfileHashRef.current = latestInspection.working_hash;
+        const profileIssues = latestInspection.quality_profile.issues || [];
+        const cols =
+          latestInspection.quality_profile.candidate_key_columns &&
+          latestInspection.quality_profile.candidate_key_columns.length > 0
+            ? latestInspection.quality_profile.candidate_key_columns
+            : latestInspection.columns.map((c) => c.name);
+        setCandidateKeyColumns(cols);
+        applyLoadedIssues(latestInspection.quality_profile, profileIssues);
+      }
       onUpdateInspection(latestInspection);
       if (latestInspection.working_hash === inspection.working_hash) {
         fetchAuditHistory();
@@ -500,7 +539,10 @@ export const InspectionView: React.FC<InspectionViewProps> = ({
     setActionSuccessMessage(null);
 
     try {
-      const resp = await apiFetch(`/api/datasets/${inspection.dataset_id}/undo`, {
+      const undoUrl = selectedKeyColumn
+        ? `/api/datasets/${inspection.dataset_id}/undo?key_column=${encodeURIComponent(selectedKeyColumn)}`
+        : `/api/datasets/${inspection.dataset_id}/undo`;
+      const resp = await apiFetch(undoUrl, {
         method: "POST"
       });
       if (resp.ok) {
@@ -518,6 +560,10 @@ export const InspectionView: React.FC<InspectionViewProps> = ({
         }
         resetIssueTransientState();
         setReviewCompleted(false);
+        if (restoredData.quality_profile) {
+          skipNextProfileHashRef.current = restoredData.working_hash;
+          applyLoadedIssues(restoredData.quality_profile, restoredData.quality_profile.issues || []);
+        }
         setActionSuccessMessage(
           `↺ Undid last change (${restoredData.state_index === 0 ? "back to Original File" : `${restoredData.state_index} fix(es) remaining`}).`
         );
@@ -609,10 +655,14 @@ export const InspectionView: React.FC<InspectionViewProps> = ({
       const resp = await apiFetch(`/api/datasets/${inspection.dataset_id}/clean/apply`, {
         method: "POST",
         headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({ action, params, approved: true }),
+        body: JSON.stringify({ action, params, approved: true, key_column: selectedKeyColumn || undefined }),
       });
       if (resp.ok) {
         const updated: InspectionResponse = await resp.json();
+        if (updated.quality_profile) {
+          skipNextProfileHashRef.current = updated.working_hash;
+          applyLoadedIssues(updated.quality_profile, updated.quality_profile.issues || []);
+        }
         onUpdateInspection(updated);
         setActionSuccessMessage(updated.operation_summary || "Transformation applied.");
         if (updated.working_hash === inspection.working_hash) {
@@ -851,17 +901,19 @@ export const InspectionView: React.FC<InspectionViewProps> = ({
               type="button"
               className="btn btn-secondary"
               style={{ fontSize: "0.8rem", padding: "0.35rem 0.85rem" }}
+              disabled={downloadingFormat !== null}
               onClick={() => handleDownloadCleanedReport("xlsx")}
             >
-              📥 Export Excel (.xlsx)
+              {downloadingFormat === "xlsx" ? "⏳ Preparing Excel..." : "📥 Export Excel (.xlsx)"}
             </button>
             <button
               type="button"
               className="btn btn-secondary"
               style={{ fontSize: "0.8rem", padding: "0.35rem 0.85rem" }}
+              disabled={downloadingFormat !== null}
               onClick={() => handleDownloadCleanedReport("csv")}
             >
-              📄 Export CSV
+              {downloadingFormat === "csv" ? "⏳ Preparing CSV..." : "📄 Export CSV"}
             </button>
           </div>
         </div>
@@ -898,7 +950,7 @@ export const InspectionView: React.FC<InspectionViewProps> = ({
                     className="btn btn-secondary"
                     style={{ fontSize: "0.8rem", padding: "0.35rem 0.8rem" }}
                     onClick={handleAutoFixSafeIssues}
-                    disabled={isAutoFixing || Boolean(applyingActionKey)}
+                    disabled={isAutoFixing || Boolean(applyingActionKey) || isLoadingIssues}
                     title="Fix extra spaces, capitalization, and number formatting without deleting rows"
                   >
                     {isAutoFixing
@@ -972,7 +1024,7 @@ export const InspectionView: React.FC<InspectionViewProps> = ({
                       previewData &&
                       previewedAction &&
                       `${previewedAction.action}:${JSON.stringify(previewedAction.params)}` === actKey;
-                    const isDisabled = Boolean(applyingActionKey) || isAutoFixing;
+                    const isDisabled = Boolean(applyingActionKey) || isAutoFixing || isLoadingIssues;
                     return (
                       <div
                         key={actKey}
@@ -1060,7 +1112,7 @@ export const InspectionView: React.FC<InspectionViewProps> = ({
                         type="button"
                         className="btn btn-primary"
                         style={{ padding: "0.4rem 0.95rem", fontSize: "0.82rem", background: "var(--accent-rose)" }}
-                        disabled={Boolean(applyingActionKey)}
+                        disabled={Boolean(applyingActionKey) || isLoadingIssues}
                         onClick={() => handleSelectAndApplySolution(pendingDestructiveAction)}
                       >
                         {applyingActionKey ? "Removing..." : "Yes, Remove Rows →"}
@@ -1270,16 +1322,18 @@ export const InspectionView: React.FC<InspectionViewProps> = ({
                 <button
                   type="button"
                   className="btn btn-secondary"
+                  disabled={downloadingFormat !== null}
                   onClick={() => handleDownloadCleanedReport("xlsx")}
                 >
-                  📥 Download Clean Excel
+                  {downloadingFormat === "xlsx" ? "⏳ Preparing Excel..." : "📥 Download Clean Excel"}
                 </button>
                 <button
                   type="button"
                   className="btn btn-secondary"
+                  disabled={downloadingFormat !== null}
                   onClick={() => handleDownloadCleanedReport("csv")}
                 >
-                  📄 Download CSV
+                  {downloadingFormat === "csv" ? "⏳ Preparing CSV..." : "📄 Download CSV"}
                 </button>
                 <button
                   id="header-confirm-readiness-btn"
@@ -1293,6 +1347,11 @@ export const InspectionView: React.FC<InspectionViewProps> = ({
                   Continue to Dashboard →
                 </button>
               </div>
+              {downloadError && (
+                <div className="alert-banner alert-error" style={{ marginTop: "1rem", textAlign: "left" }}>
+                  <span>Download failed: {downloadError}</span>
+                </div>
+              )}
             </div>
           )}
         </div>

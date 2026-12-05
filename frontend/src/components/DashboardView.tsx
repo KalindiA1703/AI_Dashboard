@@ -861,8 +861,10 @@ export function DashboardView({
     const a = document.createElement("a");
     a.href = url;
     a.download = `Executive_Report_${inspection.dataset_id}.html`;
+    document.body.appendChild(a);
     a.click();
-    URL.revokeObjectURL(url);
+    document.body.removeChild(a);
+    setTimeout(() => URL.revokeObjectURL(url), 10000);
   };
 
   const handleDownloadDocxReport = () => {
@@ -913,8 +915,10 @@ ${analysisReport.methodology_and_limitations.map((m) => `• ${m}`).join("\n")}
     const a = document.createElement("a");
     a.href = url;
     a.download = `Executive_Report_${inspection.dataset_id}.doc`;
+    document.body.appendChild(a);
     a.click();
-    URL.revokeObjectURL(url);
+    document.body.removeChild(a);
+    setTimeout(() => URL.revokeObjectURL(url), 10000);
   };
 
   // --------------------------------------------------------------------------
