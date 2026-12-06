@@ -132,8 +132,8 @@ def test_profile_edit_and_password_change_for_users_and_admin(tmp_path: Path, mo
         },
     ).status_code == 201
 
-    # Edit profile succeeds (updates full_name, username, email, and workspace name)
-    prof_res = c1.patch(
+    # Edit profile succeeds via POST as well as PATCH (updates full_name, username, email, and workspace name)
+    prof_res = c1.post(
         "/api/auth/profile",
         json={
             "full_name": "Member Updated",

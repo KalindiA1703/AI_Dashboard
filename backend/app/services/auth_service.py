@@ -350,15 +350,40 @@ def update_user_profile(
         # Keep workspace label synchronized with the updated display name / username
         display_label = clean_name or norm_username
         new_workspace_name = f"{display_label}'s Workspace"
-        conn.execute(
-            "UPDATE workspaces SET name = ? WHERE owner_user_id = ?",
-            (new_workspace_name, user_id),
-        )
+        ws_row = conn.execute(
+            "SELECT id FROM workspaces WHERE owner_user_id = ? ORDER BY created_at ASC LIMIT 1",
+            (user_id,),
+        ).fetchone()
+        if ws_row:
+            ws_id = ws_row["id"]
+            conn.execute(
+                "UPDATE workspaces SET name = ? WHERE id = ?",
+                (new_workspace_name, ws_id),
+            )
+        else:
+            ws_id = str(uuid.uuid4())
+            now_str = datetime.now(timezone.utc).isoformat()
+            conn.execute(
+                "INSERT INTO workspaces (id, owner_user_id, name, created_at) VALUES (?, ?, ?, ?)",
+                (ws_id, user_id, new_workspace_name, now_str),
+            )
 
-    updated = get_user_session(user_id)
-    if not updated:
-        raise AuthError("User account not found.", status.HTTP_404_NOT_FOUND)
-    return updated
+        plan_tier_row = conn.execute(
+            "SELECT plan_tier FROM users WHERE id = ?",
+            (user_id,),
+        ).fetchone()
+        plan_tier = (plan_tier_row["plan_tier"] if plan_tier_row else None) or "free"
+
+    return AuthenticatedUser(
+        user_id=user_id,
+        email=effective_email,
+        username=norm_username,
+        full_name=clean_name,
+        plan_tier=plan_tier,
+        workspace_id=ws_id,
+        workspace_name=new_workspace_name,
+        role=preserved_role,
+    )
 
 
 def change_user_password(

@@ -184,7 +184,9 @@ def auth_me_endpoint(current_user: AuthenticatedUser = Depends(get_current_user)
     }
 
 
+@app.post("/api/auth/profile")
 @app.patch("/api/auth/profile")
+@app.put("/api/auth/profile")
 def update_profile_endpoint(
     req: UpdateProfileRequest,
     current_user: AuthenticatedUser = Depends(get_current_user),

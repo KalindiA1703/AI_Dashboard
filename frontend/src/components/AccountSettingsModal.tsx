@@ -77,10 +77,13 @@ export const AccountSettingsModal: React.FC<AccountSettingsModalProps> = ({
     }
 
     setProfileSaving(true);
+    const controller = new AbortController();
+    const timeoutId = window.setTimeout(() => controller.abort(), 25000);
     try {
       const resp = await apiFetch("/api/auth/profile", {
-        method: "PATCH",
+        method: "POST",
         headers: { "Content-Type": "application/json" },
+        signal: controller.signal,
         body: JSON.stringify({
           email: email.trim(),
           full_name: fullName.trim(),
@@ -96,9 +99,14 @@ export const AccountSettingsModal: React.FC<AccountSettingsModalProps> = ({
         onProfileUpdated(data.user, data.workspace);
       }
       setProfileMsg({ type: "success", text: "Profile updated successfully." });
-    } catch {
-      setProfileMsg({ type: "error", text: "Connection error. Please try again." });
+    } catch (err: any) {
+      if (err?.name === "AbortError") {
+        setProfileMsg({ type: "error", text: "Request timed out. Please try again." });
+      } else {
+        setProfileMsg({ type: "error", text: "Connection error. Please try again." });
+      }
     } finally {
+      window.clearTimeout(timeoutId);
       setProfileSaving(false);
     }
   };
@@ -120,10 +128,13 @@ export const AccountSettingsModal: React.FC<AccountSettingsModalProps> = ({
     }
 
     setPasswordSaving(true);
+    const controller = new AbortController();
+    const timeoutId = window.setTimeout(() => controller.abort(), 25000);
     try {
       const resp = await apiFetch("/api/auth/change-password", {
         method: "POST",
         headers: { "Content-Type": "application/json" },
+        signal: controller.signal,
         body: JSON.stringify({
           current_password: currentPassword,
           new_password: newPassword,
@@ -138,9 +149,14 @@ export const AccountSettingsModal: React.FC<AccountSettingsModalProps> = ({
       setNewPassword("");
       setConfirmPassword("");
       setPasswordMsg({ type: "success", text: "Password updated successfully." });
-    } catch {
-      setPasswordMsg({ type: "error", text: "Connection error. Please try again." });
+    } catch (err: any) {
+      if (err?.name === "AbortError") {
+        setPasswordMsg({ type: "error", text: "Request timed out. Please try again." });
+      } else {
+        setPasswordMsg({ type: "error", text: "Connection error. Please try again." });
+      }
     } finally {
+      window.clearTimeout(timeoutId);
       setPasswordSaving(false);
     }
   };
