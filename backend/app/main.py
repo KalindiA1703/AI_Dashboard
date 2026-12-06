@@ -87,6 +87,7 @@ class LoginRequest(BaseModel):
 class UpdateProfileRequest(BaseModel):
     full_name: str = Field(default="", max_length=120)
     username: str = Field(..., min_length=3, max_length=32)
+    email: Optional[str] = Field(default=None, min_length=3, max_length=254)
 
 
 class ChangePasswordRequest(BaseModel):
@@ -194,6 +195,7 @@ def update_profile_endpoint(
             user_id=current_user.user_id,
             full_name=req.full_name,
             username=req.username,
+            email=req.email,
         )
     except AuthError as e:
         raise HTTPException(status_code=e.status_code, detail=e.message)

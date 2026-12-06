@@ -299,28 +299,60 @@ def update_user_profile(
     user_id: str,
     full_name: str,
     username: str,
+    email: Optional[str] = None,
 ) -> AuthenticatedUser:
-    """Update a user's display name and unique username."""
+    """Update a user's display name, unique username, optional email, and workspace label."""
     clean_name = (full_name or "").strip()[:120]
     norm_username = (username or "").strip().lower()
     if not USERNAME_RE.match(norm_username):
         raise AuthError(
-            "Username must be 3-32 characters using letters, numbers, '.', '_' or '-'.",
+            "Username must be 3-32 characters using letters, numbers, '.', '_' or '-' (no spaces).",
             status.HTTP_400_BAD_REQUEST,
         )
 
+    norm_email: Optional[str] = None
+    if email is not None:
+        norm_email = email.strip().lower()
+        if not EMAIL_RE.match(norm_email):
+            raise AuthError("Please enter a valid email address.", status.HTTP_400_BAD_REQUEST)
+
     storage = StorageEngine()
     with storage._get_connection() as conn:
-        dup = conn.execute(
+        current_row = conn.execute(
+            "SELECT email, role FROM users WHERE id = ? AND is_active = 1",
+            (user_id,),
+        ).fetchone()
+        if not current_row:
+            raise AuthError("User account not found.", status.HTTP_404_NOT_FOUND)
+
+        dup_user = conn.execute(
             "SELECT id FROM users WHERE username = ? AND id != ?",
             (norm_username, user_id),
         ).fetchone()
-        if dup:
+        if dup_user:
             raise AuthError("This username is already taken.", status.HTTP_409_CONFLICT)
 
+        effective_email = norm_email if norm_email is not None else current_row["email"]
+        if norm_email is not None and norm_email != current_row["email"]:
+            dup_email = conn.execute(
+                "SELECT id FROM users WHERE email = ? AND id != ?",
+                (norm_email, user_id),
+            ).fetchone()
+            if dup_email:
+                raise AuthError("An account with this email already exists.", status.HTTP_409_CONFLICT)
+
+        preserved_role = _resolve_role(effective_email, current_row.get("role"))
         conn.execute(
-            "UPDATE users SET full_name = ?, username = ? WHERE id = ?",
-            (clean_name, norm_username, user_id),
+            "UPDATE users SET full_name = ?, username = ?, email = ?, role = ? WHERE id = ?",
+            (clean_name, norm_username, effective_email, preserved_role, user_id),
+        )
+
+        # Keep workspace label synchronized with the updated display name / username
+        display_label = clean_name or norm_username
+        new_workspace_name = f"{display_label}'s Workspace"
+        conn.execute(
+            "UPDATE workspaces SET name = ? WHERE owner_user_id = ?",
+            (new_workspace_name, user_id),
         )
 
     updated = get_user_session(user_id)

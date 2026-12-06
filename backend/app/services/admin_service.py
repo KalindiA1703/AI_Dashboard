@@ -34,7 +34,8 @@ def get_admin_aggregate_metrics() -> Dict[str, Any]:
             conn, "SELECT COUNT(*) FROM users WHERE last_login_at IS NOT NULL"
         )
         total_logins = _scalar_int(
-            conn, "SELECT COALESCE(SUM(COALESCE(login_count, 0)), 0) FROM users"
+            conn,
+            "SELECT COALESCE(SUM(CASE WHEN COALESCE(login_count, 0) > 0 THEN login_count WHEN last_login_at IS NOT NULL THEN 1 ELSE 0 END), 0) FROM users",
         )
         signups_last_24h = _scalar_int(
             conn, "SELECT COUNT(*) FROM users WHERE created_at >= ?", (cutoff_24h,)

@@ -132,21 +132,39 @@ def test_profile_edit_and_password_change_for_users_and_admin(tmp_path: Path, mo
         },
     ).status_code == 201
 
-    # Edit profile succeeds
+    # Edit profile succeeds (updates full_name, username, email, and workspace name)
     prof_res = c1.patch(
         "/api/auth/profile",
-        json={"full_name": "Member Updated", "username": "member_updated"},
+        json={
+            "full_name": "Member Updated",
+            "username": "member_updated",
+            "email": "member.updated@example.com",
+        },
     )
     assert prof_res.status_code == 200, prof_res.text
     assert prof_res.json()["user"]["full_name"] == "Member Updated"
     assert prof_res.json()["user"]["username"] == "member_updated"
+    assert prof_res.json()["user"]["email"] == "member.updated@example.com"
+    assert prof_res.json()["workspace"]["name"] == "Member Updated's Workspace"
 
-    # Cannot take existing admin username
+    # /api/auth/me reflects updated profile & workspace across requests
+    me_res = c1.get("/api/auth/me")
+    assert me_res.status_code == 200
+    assert me_res.json()["user"]["email"] == "member.updated@example.com"
+    assert me_res.json()["workspace"]["name"] == "Member Updated's Workspace"
+
+    # Cannot take existing admin username or email
     dup_res = c1.patch(
         "/api/auth/profile",
-        json={"full_name": "Collision", "username": "owner.admin"},
+        json={"full_name": "Collision", "username": "owner.admin", "email": "member.updated@example.com"},
     )
     assert dup_res.status_code == 409
+
+    dup_email = c1.patch(
+        "/api/auth/profile",
+        json={"full_name": "Collision", "username": "member_updated", "email": "admin.owner@example.com"},
+    )
+    assert dup_email.status_code == 409
 
     # Wrong current password rejected
     bad_pw = c1.post(
@@ -155,7 +173,7 @@ def test_profile_edit_and_password_change_for_users_and_admin(tmp_path: Path, mo
     )
     assert bad_pw.status_code == 400
 
-    # Valid password change succeeds and authenticates with new password
+    # Valid password change succeeds and authenticates with new email & password
     ok_pw = c1.post(
         "/api/auth/change-password",
         json={"current_password": "OldPassword123!", "new_password": "NewPassword123!"},
@@ -165,11 +183,11 @@ def test_profile_edit_and_password_change_for_users_and_admin(tmp_path: Path, mo
     c2 = TestClient(app)
     assert c2.post(
         "/api/auth/login",
-        json={"identifier": "member_updated", "password": "OldPassword123!"},
+        json={"identifier": "member.updated@example.com", "password": "OldPassword123!"},
     ).status_code == 401
     assert c2.post(
         "/api/auth/login",
-        json={"identifier": "member_updated", "password": "NewPassword123!"},
+        json={"identifier": "member.updated@example.com", "password": "NewPassword123!"},
     ).status_code == 200
 
 

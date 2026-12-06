@@ -1,4 +1,4 @@
-import React, { useState, useEffect } from "react";
+import React, { useState, useEffect, useRef } from "react";
 import type { AuthUser, AuthWorkspace } from "../types";
 import { apiFetch } from "../config/api";
 
@@ -16,6 +16,7 @@ export const AccountSettingsModal: React.FC<AccountSettingsModalProps> = ({
   onProfileUpdated,
 }) => {
   const [activeTab, setActiveTab] = useState<"profile" | "password">("profile");
+  const [email, setEmail] = useState(currentUser.email || "");
   const [fullName, setFullName] = useState(currentUser.full_name || "");
   const [username, setUsername] = useState(currentUser.username || "");
   const [profileSaving, setProfileSaving] = useState(false);
@@ -26,9 +27,11 @@ export const AccountSettingsModal: React.FC<AccountSettingsModalProps> = ({
   const [confirmPassword, setConfirmPassword] = useState("");
   const [passwordSaving, setPasswordSaving] = useState(false);
   const [passwordMsg, setPasswordMsg] = useState<{ type: "success" | "error"; text: string } | null>(null);
+  const wasOpenRef = useRef(false);
 
   useEffect(() => {
-    if (isOpen) {
+    if (isOpen && !wasOpenRef.current) {
+      setEmail(currentUser.email || "");
       setFullName(currentUser.full_name || "");
       setUsername(currentUser.username || "");
       setProfileMsg(null);
@@ -37,6 +40,7 @@ export const AccountSettingsModal: React.FC<AccountSettingsModalProps> = ({
       setNewPassword("");
       setConfirmPassword("");
     }
+    wasOpenRef.current = isOpen;
   }, [isOpen, currentUser]);
 
   if (!isOpen) return null;
@@ -63,6 +67,10 @@ export const AccountSettingsModal: React.FC<AccountSettingsModalProps> = ({
   const handleSaveProfile = async (e: React.FormEvent) => {
     e.preventDefault();
     setProfileMsg(null);
+    if (!email.trim()) {
+      setProfileMsg({ type: "error", text: "Email ID is required." });
+      return;
+    }
     if (!username.trim()) {
       setProfileMsg({ type: "error", text: "Username is required." });
       return;
@@ -74,6 +82,7 @@ export const AccountSettingsModal: React.FC<AccountSettingsModalProps> = ({
         method: "PATCH",
         headers: { "Content-Type": "application/json" },
         body: JSON.stringify({
+          email: email.trim(),
           full_name: fullName.trim(),
           username: username.trim(),
         }),
@@ -251,12 +260,15 @@ export const AccountSettingsModal: React.FC<AccountSettingsModalProps> = ({
             )}
 
             <div>
-              <label style={labelStyle}>Email ID</label>
+              <label htmlFor="profile-email" style={labelStyle}>Email ID</label>
               <input
+                id="profile-email"
                 type="email"
-                value={currentUser.email}
-                disabled
-                style={{ ...inputStyle, opacity: 0.65, cursor: "not-allowed" }}
+                value={email}
+                onChange={(e) => setEmail(e.target.value)}
+                placeholder="you@company.com"
+                required
+                style={inputStyle}
               />
             </div>
 
@@ -267,7 +279,7 @@ export const AccountSettingsModal: React.FC<AccountSettingsModalProps> = ({
                 type="text"
                 value={fullName}
                 onChange={(e) => setFullName(e.target.value)}
-                placeholder="Your full name"
+                placeholder="Your display name (spaces allowed)"
                 style={inputStyle}
               />
             </div>
@@ -279,10 +291,13 @@ export const AccountSettingsModal: React.FC<AccountSettingsModalProps> = ({
                 type="text"
                 value={username}
                 onChange={(e) => setUsername(e.target.value)}
-                placeholder="3-32 characters (letters, numbers, ., _, -)"
+                placeholder="e.g. kalindi.jr"
                 required
                 style={inputStyle}
               />
+              <div style={{ fontSize: "0.72rem", color: "var(--text-muted)", marginTop: "0.25rem" }}>
+                3–32 characters using lowercase letters, numbers, <code>.</code>, <code>_</code> or <code>-</code> (no spaces).
+              </div>
             </div>
 
             <button type="submit" disabled={profileSaving} className="btn btn-primary" style={{ width: "100%", marginTop: "0.25rem" }}>
