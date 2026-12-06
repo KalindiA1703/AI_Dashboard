@@ -171,3 +171,54 @@ def test_profile_edit_and_password_change_for_users_and_admin(tmp_path: Path, mo
         "/api/auth/login",
         json={"identifier": "member_updated", "password": "NewPassword123!"},
     ).status_code == 200
+
+
+def test_existing_admin_password_syncs_once_from_seed_env(tmp_path: Path, monkeypatch):
+    """If the admin email already existed with a forgotten password, seed env syncs it once without reverting later UI changes."""
+    from app.core.config import settings
+
+    monkeypatch.setattr(settings, "DATABASE_URL", "")
+    monkeypatch.setattr(settings, "DB_PATH", tmp_path / "seed_sync_test.db")
+    monkeypatch.setattr(settings, "WORKSPACES_PATH", tmp_path / "workspaces")
+    monkeypatch.setattr(settings, "ADMIN_EMAILS", "admin.owner@example.com")
+    monkeypatch.setattr(settings, "ADMIN_SEED_EMAIL", "")
+    monkeypatch.setattr(settings, "ADMIN_SEED_PASSWORD", "")
+
+    # Pre-existing account with forgotten password
+    pre = TestClient(app)
+    assert pre.post(
+        "/api/auth/signup",
+        json={
+            "email": "admin.owner@example.com",
+            "username": "existing_owner",
+            "password": "ForgottenOldPassword1!",
+            "full_name": "Existing Owner",
+        },
+    ).status_code == 201
+
+    # Now configure seed env and run startup sync
+    monkeypatch.setattr(settings, "ADMIN_SEED_EMAIL", "admin.owner@example.com")
+    monkeypatch.setattr(settings, "ADMIN_SEED_PASSWORD", "NewSeedPass123!")
+    ensure_seed_admin_user()
+
+    # Can now log in with seed password and gets admin role
+    admin_client = TestClient(app)
+    res = admin_client.post(
+        "/api/auth/login",
+        json={"identifier": "admin.owner@example.com", "password": "NewSeedPass123!"},
+    )
+    assert res.status_code == 200, res.text
+    assert res.json()["user"]["role"] == "admin"
+
+    # Change password in UI
+    assert admin_client.post(
+        "/api/auth/change-password",
+        json={"current_password": "NewSeedPass123!", "new_password": "CustomUiPass456!"},
+    ).status_code == 200
+
+    # Subsequent server restarts with same env do NOT overwrite the UI password
+    ensure_seed_admin_user()
+    assert TestClient(app).post(
+        "/api/auth/login",
+        json={"identifier": "admin.owner@example.com", "password": "CustomUiPass456!"},
+    ).status_code == 200

@@ -379,12 +379,22 @@ def ensure_seed_admin_user() -> None:
             )
 
         if seed_email and EMAIL_RE.match(seed_email):
+            seed_digest = (
+                hashlib.sha256(f"admin-seed-v1:{seed_email}:{seed_password}".encode("utf-8")).hexdigest()
+                if len(seed_password) >= 8
+                else None
+            )
             existing = conn.execute(
-                "SELECT id, role FROM users WHERE email = ?",
+                "SELECT id, role, seed_sync_digest FROM users WHERE email = ?",
                 (seed_email,),
             ).fetchone()
             if existing:
-                if existing.get("role") != "admin":
+                if seed_digest and existing.get("seed_sync_digest") != seed_digest:
+                    conn.execute(
+                        "UPDATE users SET password_hash = ?, role = 'admin', is_active = 1, seed_sync_digest = ? WHERE id = ?",
+                        (hash_password(seed_password), seed_digest, existing["id"]),
+                    )
+                elif existing.get("role") != "admin":
                     conn.execute(
                         "UPDATE users SET role = 'admin' WHERE id = ?",
                         (existing["id"],),
@@ -404,10 +414,10 @@ def ensure_seed_admin_user() -> None:
                 now_str = datetime.now(timezone.utc).isoformat()
                 conn.execute(
                     """
-                    INSERT INTO users (id, email, username, full_name, password_hash, plan_tier, role, is_active, login_count, created_at, last_login_at)
-                    VALUES (?, ?, ?, ?, ?, 'admin', 'admin', 1, 0, ?, NULL)
+                    INSERT INTO users (id, email, username, full_name, password_hash, plan_tier, role, is_active, login_count, seed_sync_digest, created_at, last_login_at)
+                    VALUES (?, ?, ?, ?, ?, 'admin', 'admin', 1, 0, ?, ?, NULL)
                     """,
-                    (user_id, seed_email, candidate_username, "Admin", hash_password(seed_password), now_str),
+                    (user_id, seed_email, candidate_username, "Admin", hash_password(seed_password), seed_digest, now_str),
                 )
                 conn.execute(
                     """

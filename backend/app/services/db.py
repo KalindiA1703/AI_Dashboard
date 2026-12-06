@@ -219,6 +219,7 @@ def get_schema_statements(is_postgres: bool) -> list[str]:
             role TEXT NOT NULL DEFAULT 'user',
             is_active INTEGER NOT NULL DEFAULT 1,
             login_count INTEGER NOT NULL DEFAULT 0,
+            seed_sync_digest TEXT,
             created_at TEXT NOT NULL,
             last_login_at TEXT
         )

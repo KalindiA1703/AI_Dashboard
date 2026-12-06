@@ -105,6 +105,7 @@ class StorageEngine:
                 ("feedback_submissions", "owner_user_id", "TEXT"),
                 ("users", "role", "TEXT NOT NULL DEFAULT 'user'"),
                 ("users", "login_count", "INTEGER NOT NULL DEFAULT 0"),
+                ("users", "seed_sync_digest", "TEXT"),
             ]
             for table_name, col_name, col_type in alter_specs:
                 if conn.is_postgres:
