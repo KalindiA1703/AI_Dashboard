@@ -260,6 +260,28 @@ export const LandingPage: React.FC<LandingPageProps> = ({ onGoToLogin }) => {
               <span>✓ Unlimited Step-by-Step Undo</span>
               <span>✓ Auto Standard & Advanced Mode</span>
             </div>
+
+            <div
+              style={{
+                marginTop: "1rem",
+                display: "inline-flex",
+                alignItems: "center",
+                gap: "0.55rem",
+                padding: "0.55rem 0.9rem",
+                borderRadius: "var(--radius-md)",
+                background: "rgba(16, 185, 129, 0.08)",
+                border: "1px solid rgba(16, 185, 129, 0.28)",
+                fontSize: "0.82rem",
+                color: "#cbd5e1",
+                lineHeight: 1.45,
+                maxWidth: "590px",
+              }}
+            >
+              <span aria-hidden="true" style={{ fontSize: "0.95rem", flexShrink: 0 }}>🔒</span>
+              <span>
+                <strong style={{ color: "#6ee7b7" }}>100% Data Safety &amp; Privacy</strong> — Your datasets remain strictly private inside your isolated workspace and are never shared.
+              </span>
+            </div>
           </div>
 
           {/* Executive Product Preview Card */}
@@ -382,8 +404,8 @@ export const LandingPage: React.FC<LandingPageProps> = ({ onGoToLogin }) => {
               },
               {
                 icon: "🔒",
-                title: "Air-Gapped Local Security",
-                desc: "Original uploaded files are locked read-only on disk. Export cleaned data, standalone HTML reports, or PDF anytime.",
+                title: "Private & Secure Data Workspace",
+                desc: "Your data stays completely private inside your isolated workspace. Original uploaded files remain locked read-only, with full Undo safety and clean exports anytime.",
               },
             ].map((feat) => (
               <div key={feat.title} className="card" style={{ padding: "1.35rem", display: "flex", flexDirection: "column", gap: "0.5rem" }}>
