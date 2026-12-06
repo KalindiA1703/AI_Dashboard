@@ -18,14 +18,19 @@ from app.core.auth import (
     assert_project_access,
     clear_auth_cookie,
     get_current_user,
+    require_admin,
     set_auth_cookie,
 )
+from app.services.admin_service import get_admin_aggregate_metrics
 from app.services.auth_service import (
     AuthError,
     AuthenticatedUser,
     authenticate_user,
+    change_user_password,
     create_access_token,
+    ensure_seed_admin_user,
     register_user,
+    update_user_profile,
 )
 from app.services.ingestion import IngestionService, IngestionLimitExceededError, DataFormatError
 from app.services.decimal_check import ExcessDecimalPrecisionError
@@ -43,6 +48,7 @@ async def lifespan(app: FastAPI) -> AsyncGenerator[None, None]:
     """Startup initialization and reconciliation."""
     settings.ensure_directories()
     StorageEngine()
+    ensure_seed_admin_user()
     yield
 
 app = FastAPI(
@@ -58,7 +64,7 @@ app.add_middleware(
     allow_origins=settings.CORS_ORIGINS,
     allow_origin_regex=r"^https?://(localhost|127\.0\.0\.1)(:[0-9]+)?$|^https://.*\.vercel\.app$",
     allow_credentials=True,
-    allow_methods=["GET", "POST", "PUT", "DELETE"],
+    allow_methods=["GET", "POST", "PUT", "PATCH", "DELETE"],
     allow_headers=["*"],
 )
 
@@ -78,6 +84,16 @@ class LoginRequest(BaseModel):
     password: str = Field(..., min_length=1, max_length=256)
 
 
+class UpdateProfileRequest(BaseModel):
+    full_name: str = Field(default="", max_length=120)
+    username: str = Field(..., min_length=3, max_length=32)
+
+
+class ChangePasswordRequest(BaseModel):
+    current_password: str = Field(..., min_length=1, max_length=256)
+    new_password: str = Field(..., min_length=8, max_length=256)
+
+
 def _auth_payload(user: AuthenticatedUser, token: str) -> dict:
     return {
         "access_token": token,
@@ -88,6 +104,7 @@ def _auth_payload(user: AuthenticatedUser, token: str) -> dict:
             "username": user.username,
             "full_name": user.full_name,
             "plan_tier": user.plan_tier,
+            "role": user.role,
         },
         "workspace": {
             "id": user.workspace_id,
@@ -157,12 +174,68 @@ def auth_me_endpoint(current_user: AuthenticatedUser = Depends(get_current_user)
             "username": current_user.username,
             "full_name": current_user.full_name,
             "plan_tier": current_user.plan_tier,
+            "role": current_user.role,
         },
         "workspace": {
             "id": current_user.workspace_id,
             "name": current_user.workspace_name,
         },
     }
+
+
+@app.patch("/api/auth/profile")
+def update_profile_endpoint(
+    req: UpdateProfileRequest,
+    current_user: AuthenticatedUser = Depends(get_current_user),
+):
+    """Update the authenticated user's profile (display name and username)."""
+    try:
+        updated = update_user_profile(
+            user_id=current_user.user_id,
+            full_name=req.full_name,
+            username=req.username,
+        )
+    except AuthError as e:
+        raise HTTPException(status_code=e.status_code, detail=e.message)
+
+    return {
+        "user": {
+            "id": updated.user_id,
+            "email": updated.email,
+            "username": updated.username,
+            "full_name": updated.full_name,
+            "plan_tier": updated.plan_tier,
+            "role": updated.role,
+        },
+        "workspace": {
+            "id": updated.workspace_id,
+            "name": updated.workspace_name,
+        },
+    }
+
+
+@app.post("/api/auth/change-password")
+def change_password_endpoint(
+    req: ChangePasswordRequest,
+    current_user: AuthenticatedUser = Depends(get_current_user),
+):
+    """Change the authenticated user's password after verifying the current password."""
+    try:
+        change_user_password(
+            user_id=current_user.user_id,
+            current_password=req.current_password,
+            new_password=req.new_password,
+        )
+    except AuthError as e:
+        raise HTTPException(status_code=e.status_code, detail=e.message)
+
+    return {"status": "password_updated", "message": "Password updated successfully."}
+
+
+@app.get("/api/admin/metrics")
+def admin_metrics_endpoint(current_user: AuthenticatedUser = Depends(require_admin)):
+    """Return privacy-preserving aggregate counts for the Admin Analytics Dashboard."""
+    return get_admin_aggregate_metrics()
 
 
 @app.post("/api/datasets/upload")

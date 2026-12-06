@@ -9,6 +9,8 @@ import { DashboardView } from "./components/DashboardView";
 import { RecentProjectsView } from "./components/RecentProjectsView";
 import { LandingPage } from "./components/LandingPage";
 import { LoginPage } from "./components/LoginPage";
+import { AdminDashboardView } from "./components/AdminDashboardView";
+import { AccountSettingsModal } from "./components/AccountSettingsModal";
 import type {
   AuthResponse,
   AuthUser,
@@ -41,6 +43,8 @@ export function App() {
   const [refreshProjectsTrigger, setRefreshProjectsTrigger] = useState<number>(0);
   const [toastMessage, setToastMessage] = useState<string | null>(null);
   const [isPresentationMode, setIsPresentationMode] = useState<boolean>(false);
+  const [adminViewMode, setAdminViewMode] = useState<"admin" | "workspace">("workspace");
+  const [isAccountSettingsOpen, setIsAccountSettingsOpen] = useState<boolean>(false);
 
   const defaultTheme: DashboardTheme = AVAILABLE_THEMES[0] || {
     id: "midnight-executive",
@@ -86,6 +90,7 @@ export function App() {
           const data = await resp.json();
           setCurrentUser(data.user);
           setCurrentWorkspace(data.workspace);
+          setAdminViewMode(data.user?.role === "admin" ? "admin" : "workspace");
           setIsAuthenticated(true);
         } else if (active) {
           clearAuthToken();
@@ -108,6 +113,8 @@ export function App() {
       setCurrentUser(null);
       setCurrentWorkspace(null);
       setIsAuthenticated(false);
+      setAdminViewMode("workspace");
+      setIsAccountSettingsOpen(false);
       resetWorkspaceState();
       setAuthMode("login");
       setPublicView("login");
@@ -308,6 +315,8 @@ export function App() {
     setCurrentUser(null);
     setCurrentWorkspace(null);
     setIsAuthenticated(false);
+    setAdminViewMode("workspace");
+    setIsAccountSettingsOpen(false);
     resetWorkspaceState();
     setPublicView("landing");
   };
@@ -330,6 +339,7 @@ export function App() {
           onLoginSuccess={(auth: AuthResponse) => {
             setCurrentUser(auth.user);
             setCurrentWorkspace(auth.workspace);
+            setAdminViewMode(auth.user?.role === "admin" ? "admin" : "workspace");
             setIsAuthenticated(true);
             resetWorkspaceState();
             setRefreshProjectsTrigger((p) => p + 1);
@@ -354,15 +364,48 @@ export function App() {
         <Header
           onNavigateHome={() => {
             setIsPresentationMode(false);
+            if (currentUser?.role === "admin") {
+              setAdminViewMode("workspace");
+            }
             handleNavigateHome();
           }}
-          activeProjectName={inspectionData?.dataset_name || inspectionData?.original_filename}
-          onSaveDraft={inspectionData ? () => handleSaveDraft(true) : undefined}
+          activeProjectName={
+            adminViewMode === "admin"
+              ? undefined
+              : inspectionData?.dataset_name || inspectionData?.original_filename
+          }
+          onSaveDraft={
+            adminViewMode === "admin" || !inspectionData
+              ? undefined
+              : () => handleSaveDraft(true)
+          }
           savingDraft={savingDraft}
           lastSavedTime={lastSavedTime}
           onSignOut={handleSignOut}
           currentUser={currentUser}
           currentWorkspace={currentWorkspace}
+          onOpenAccountSettings={() => setIsAccountSettingsOpen(true)}
+          isAdminView={currentUser?.role === "admin" && adminViewMode === "admin"}
+          onToggleAdminView={
+            currentUser?.role === "admin"
+              ? () => setAdminViewMode((m) => (m === "admin" ? "workspace" : "admin"))
+              : undefined
+          }
+        />
+      )}
+
+      {currentUser && (
+        <AccountSettingsModal
+          isOpen={isAccountSettingsOpen}
+          onClose={() => setIsAccountSettingsOpen(false)}
+          currentUser={currentUser}
+          onProfileUpdated={(updatedUser, updatedWorkspace) => {
+            setCurrentUser(updatedUser);
+            if (updatedWorkspace) {
+              setCurrentWorkspace(updatedWorkspace);
+            }
+            showToast("Profile updated successfully.");
+          }}
         />
       )}
 
@@ -403,7 +446,12 @@ export function App() {
       )}
 
       <main className="app-container">
-        {!inspectionData || appStage === "upload" ? (
+        {currentUser?.role === "admin" && adminViewMode === "admin" ? (
+          <AdminDashboardView
+            onOpenAccountSettings={() => setIsAccountSettingsOpen(true)}
+            onSwitchToWorkspace={() => setAdminViewMode("workspace")}
+          />
+        ) : !inspectionData || appStage === "upload" ? (
           <div style={{ maxWidth: "1400px", width: "100%", margin: "0.75rem auto" }}>
             <div style={{ marginBottom: "1.25rem", textAlign: "center" }}>
               <h2 style={{ fontSize: "1.85rem", fontWeight: 800, letterSpacing: "-0.025em", marginBottom: "0.4rem", color: "var(--text-primary)" }}>

@@ -60,6 +60,10 @@ class Settings(BaseModel):
     AUTH_COOKIE_NAME: str = os.getenv("AUTH_COOKIE_NAME", "analytics_session")
     AUTH_COOKIE_SECURE: bool = os.getenv("AUTH_COOKIE_SECURE", "false").lower() in ("1", "true", "yes")
     AUTH_COOKIE_SAMESITE: str = os.getenv("AUTH_COOKIE_SAMESITE", "lax")
+    ADMIN_EMAILS: str = os.getenv("ADMIN_EMAILS", "kalindisaxena173@gmail.com")
+    ADMIN_SEED_EMAIL: str = os.getenv("ADMIN_SEED_EMAIL", "")
+    ADMIN_SEED_USERNAME: str = os.getenv("ADMIN_SEED_USERNAME", "kalindi.admin")
+    ADMIN_SEED_PASSWORD: str = os.getenv("ADMIN_SEED_PASSWORD", "")
 
     # Ingestion limits (DL-015, NFR-001)
     MAX_UPLOAD_BYTES: int = int(os.getenv("MAX_UPLOAD_BYTES", str(50 * 1024 * 1024)))  # 50 MiB strict streaming limit
@@ -86,6 +90,14 @@ class Settings(BaseModel):
     def is_postgres(self) -> bool:
         url = (self.DATABASE_URL or "").lower()
         return url.startswith("postgresql://") or url.startswith("postgres://")
+
+    @property
+    def admin_email_set(self) -> set[str]:
+        return {
+            item.strip().lower()
+            for item in (self.ADMIN_EMAILS or "").split(",")
+            if item.strip()
+        }
 
     def workspace_dir(self, workspace_id: str) -> Path:
         return self.WORKSPACES_PATH / workspace_id

@@ -10,6 +10,9 @@ interface HeaderProps {
   onSignOut?: () => void;
   currentUser?: AuthUser | null;
   currentWorkspace?: AuthWorkspace | null;
+  onOpenAccountSettings?: () => void;
+  isAdminView?: boolean;
+  onToggleAdminView?: () => void;
 }
 
 export const Header: React.FC<HeaderProps> = ({
@@ -21,6 +24,9 @@ export const Header: React.FC<HeaderProps> = ({
   onSignOut,
   currentUser,
   currentWorkspace,
+  onOpenAccountSettings,
+  isAdminView,
+  onToggleAdminView,
 }) => {
   const [mobileDrawerOpen, setMobileDrawerOpen] = useState(false);
 
@@ -109,6 +115,40 @@ export const Header: React.FC<HeaderProps> = ({
               <span className="badge-pulse-dot" />
               {currentWorkspace?.name || (currentUser ? `@${currentUser.username}` : "Private Workspace")}
             </span>
+
+            {currentUser?.role === "admin" && onToggleAdminView && (
+              <button
+                type="button"
+                onClick={onToggleAdminView}
+                className="btn btn-secondary"
+                style={{
+                  fontSize: "0.78rem",
+                  padding: "0.35rem 0.7rem",
+                  cursor: "pointer",
+                  borderColor: "rgba(99, 102, 241, 0.45)",
+                  color: "#c7d2fe",
+                }}
+                title={isAdminView ? "Switch to User Workspace" : "Open Admin Analytics Dashboard"}
+              >
+                {isAdminView ? "📊 Workspace" : "🛡️ Admin"}
+              </button>
+            )}
+
+            {onOpenAccountSettings && (
+              <button
+                type="button"
+                onClick={onOpenAccountSettings}
+                className="btn btn-secondary"
+                style={{
+                  fontSize: "0.78rem",
+                  padding: "0.35rem 0.7rem",
+                  cursor: "pointer",
+                }}
+                title="Edit Profile & Change Password"
+              >
+                ⚙️ Account
+              </button>
+            )}
 
             {onSignOut && (
               <button
@@ -223,7 +263,7 @@ export const Header: React.FC<HeaderProps> = ({
               </button>
             )}
 
-            {onNavigateHome && (
+            {onNavigateHome && !isAdminView && (
               <button
                 type="button"
                 className="btn btn-secondary"
@@ -234,6 +274,34 @@ export const Header: React.FC<HeaderProps> = ({
                 }}
               >
                 📁 Recent Projects
+              </button>
+            )}
+
+            {currentUser?.role === "admin" && onToggleAdminView && (
+              <button
+                type="button"
+                className="btn btn-secondary"
+                style={{ width: "100%", justifyContent: "flex-start", borderColor: "rgba(99, 102, 241, 0.45)", color: "#c7d2fe" }}
+                onClick={() => {
+                  setMobileDrawerOpen(false);
+                  onToggleAdminView();
+                }}
+              >
+                {isAdminView ? "📊 Open Workspace" : "🛡️ Admin Dashboard"}
+              </button>
+            )}
+
+            {onOpenAccountSettings && (
+              <button
+                type="button"
+                className="btn btn-secondary"
+                style={{ width: "100%", justifyContent: "flex-start" }}
+                onClick={() => {
+                  setMobileDrawerOpen(false);
+                  onOpenAccountSettings();
+                }}
+              >
+                ⚙️ Profile &amp; Password
               </button>
             )}
 

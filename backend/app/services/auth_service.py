@@ -36,6 +36,16 @@ class AuthenticatedUser:
     plan_tier: str
     workspace_id: str
     workspace_name: str
+    role: str = "user"
+
+
+def _resolve_role(email: str, stored_role: Optional[str] = None) -> str:
+    """Resolve user role with configured admin emails always elevated."""
+    if (email or "").strip().lower() in settings.admin_email_set:
+        return "admin"
+    if (stored_role or "").strip().lower() == "admin":
+        return "admin"
+    return "user"
 
 
 def _password_digest(password: str) -> bytes:
@@ -129,6 +139,7 @@ def register_user(
     workspace_name = f"{display_label}'s Workspace"
     pw_hash = hash_password(password)
     clean_plan = (plan_tier or "free").strip()[:64] or "free"
+    role = _resolve_role(norm_email)
 
     storage = StorageEngine()
     with storage._get_connection() as conn:
@@ -152,10 +163,10 @@ def register_user(
 
         conn.execute(
             """
-            INSERT INTO users (id, email, username, full_name, password_hash, plan_tier, is_active, created_at, last_login_at)
-            VALUES (?, ?, ?, ?, ?, ?, 1, ?, ?)
+            INSERT INTO users (id, email, username, full_name, password_hash, plan_tier, role, is_active, login_count, created_at, last_login_at)
+            VALUES (?, ?, ?, ?, ?, ?, ?, 1, 1, ?, ?)
             """,
-            (user_id, norm_email, norm_username, clean_name, pw_hash, clean_plan, now_str, now_str),
+            (user_id, norm_email, norm_username, clean_name, pw_hash, clean_plan, role, now_str, now_str),
         )
         conn.execute(
             """
@@ -175,6 +186,7 @@ def register_user(
         plan_tier=clean_plan,
         workspace_id=workspace_id,
         workspace_name=workspace_name,
+        role=role,
     )
 
 
@@ -223,9 +235,10 @@ def authenticate_user(identifier: str, password: str) -> AuthenticatedUser:
             ws_id = ws_row["id"]
             ws_name = ws_row["name"]
 
+        role = _resolve_role(user_row["email"], user_row.get("role"))
         conn.execute(
-            "UPDATE users SET last_login_at = ? WHERE id = ?",
-            (now_str, user_row["id"]),
+            "UPDATE users SET last_login_at = ?, login_count = COALESCE(login_count, 0) + 1, role = ? WHERE id = ?",
+            (now_str, role, user_row["id"]),
         )
 
     settings.workspace_dir(ws_id).mkdir(parents=True, exist_ok=True)
@@ -238,6 +251,7 @@ def authenticate_user(identifier: str, password: str) -> AuthenticatedUser:
         plan_tier=user_row["plan_tier"] or "free",
         workspace_id=ws_id,
         workspace_name=ws_name,
+        role=role,
     )
 
 
@@ -277,4 +291,129 @@ def get_user_session(user_id: str, workspace_id: Optional[str] = None) -> Option
             plan_tier=user_row["plan_tier"] or "free",
             workspace_id=ws_row["id"],
             workspace_name=ws_row["name"],
+            role=_resolve_role(user_row["email"], user_row.get("role")),
         )
+
+
+def update_user_profile(
+    user_id: str,
+    full_name: str,
+    username: str,
+) -> AuthenticatedUser:
+    """Update a user's display name and unique username."""
+    clean_name = (full_name or "").strip()[:120]
+    norm_username = (username or "").strip().lower()
+    if not USERNAME_RE.match(norm_username):
+        raise AuthError(
+            "Username must be 3-32 characters using letters, numbers, '.', '_' or '-'.",
+            status.HTTP_400_BAD_REQUEST,
+        )
+
+    storage = StorageEngine()
+    with storage._get_connection() as conn:
+        dup = conn.execute(
+            "SELECT id FROM users WHERE username = ? AND id != ?",
+            (norm_username, user_id),
+        ).fetchone()
+        if dup:
+            raise AuthError("This username is already taken.", status.HTTP_409_CONFLICT)
+
+        conn.execute(
+            "UPDATE users SET full_name = ?, username = ? WHERE id = ?",
+            (clean_name, norm_username, user_id),
+        )
+
+    updated = get_user_session(user_id)
+    if not updated:
+        raise AuthError("User account not found.", status.HTTP_404_NOT_FOUND)
+    return updated
+
+
+def change_user_password(
+    user_id: str,
+    current_password: str,
+    new_password: str,
+) -> None:
+    """Verify current password and update the user's password hash."""
+    if not current_password:
+        raise AuthError("Current password is required.", status.HTTP_400_BAD_REQUEST)
+    if not new_password or len(new_password) < 8:
+        raise AuthError(
+            "New password must be at least 8 characters long.",
+            status.HTTP_400_BAD_REQUEST,
+        )
+
+    storage = StorageEngine()
+    with storage._get_connection() as conn:
+        row = conn.execute(
+            "SELECT password_hash FROM users WHERE id = ? AND is_active = 1",
+            (user_id,),
+        ).fetchone()
+        if not row:
+            raise AuthError("User account not found.", status.HTTP_404_NOT_FOUND)
+        if not verify_password(current_password, row["password_hash"]):
+            raise AuthError("Current password is incorrect.", status.HTTP_400_BAD_REQUEST)
+
+        conn.execute(
+            "UPDATE users SET password_hash = ? WHERE id = ?",
+            (hash_password(new_password), user_id),
+        )
+
+
+def ensure_seed_admin_user() -> None:
+    """Ensure configured admin emails have admin role and optionally seed admin account from env."""
+    storage = StorageEngine()
+    admin_emails = settings.admin_email_set
+    seed_email = (settings.ADMIN_SEED_EMAIL or "").strip().lower()
+    seed_username = (settings.ADMIN_SEED_USERNAME or "kalindi.admin").strip().lower()
+    seed_password = settings.ADMIN_SEED_PASSWORD or ""
+
+    if not USERNAME_RE.match(seed_username):
+        seed_username = "kalindi.admin"
+
+    with storage._get_connection() as conn:
+        for email in admin_emails:
+            conn.execute(
+                "UPDATE users SET role = 'admin' WHERE email = ? AND role != 'admin'",
+                (email,),
+            )
+
+        if seed_email and EMAIL_RE.match(seed_email):
+            existing = conn.execute(
+                "SELECT id, role FROM users WHERE email = ?",
+                (seed_email,),
+            ).fetchone()
+            if existing:
+                if existing.get("role") != "admin":
+                    conn.execute(
+                        "UPDATE users SET role = 'admin' WHERE id = ?",
+                        (existing["id"],),
+                    )
+            elif len(seed_password) >= 8:
+                # Avoid username collision if another user already took seed_username
+                candidate_username = seed_username
+                taken = conn.execute(
+                    "SELECT id FROM users WHERE username = ?",
+                    (candidate_username,),
+                ).fetchone()
+                if taken:
+                    candidate_username = f"{seed_username[:24]}.{uuid.uuid4().hex[:6]}"
+
+                user_id = str(uuid.uuid4())
+                workspace_id = str(uuid.uuid4())
+                now_str = datetime.now(timezone.utc).isoformat()
+                conn.execute(
+                    """
+                    INSERT INTO users (id, email, username, full_name, password_hash, plan_tier, role, is_active, login_count, created_at, last_login_at)
+                    VALUES (?, ?, ?, ?, ?, 'admin', 'admin', 1, 0, ?, NULL)
+                    """,
+                    (user_id, seed_email, candidate_username, "Admin", hash_password(seed_password), now_str),
+                )
+                conn.execute(
+                    """
+                    INSERT INTO workspaces (id, owner_user_id, name, created_at)
+                    VALUES (?, ?, ?, ?)
+                    """,
+                    (workspace_id, user_id, "Admin Workspace", now_str),
+                )
+                settings.workspace_dir(workspace_id).mkdir(parents=True, exist_ok=True)

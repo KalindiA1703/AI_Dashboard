@@ -103,6 +103,8 @@ class StorageEngine:
                 ("dashboard_configurations", "owner_user_id", "TEXT"),
                 ("feedback_submissions", "workspace_id", "TEXT"),
                 ("feedback_submissions", "owner_user_id", "TEXT"),
+                ("users", "role", "TEXT NOT NULL DEFAULT 'user'"),
+                ("users", "login_count", "INTEGER NOT NULL DEFAULT 0"),
             ]
             for table_name, col_name, col_type in alter_specs:
                 if conn.is_postgres:

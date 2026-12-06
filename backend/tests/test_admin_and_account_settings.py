@@ -1,0 +1,173 @@
+"""Tests for Admin Analytics Dashboard, role guards, profile edit, and password change."""
+
+import io
+from pathlib import Path
+from fastapi.testclient import TestClient
+
+from app.main import app
+from app.services.auth_service import ensure_seed_admin_user
+
+
+def _configure_temp_env(tmp_path: Path, monkeypatch) -> None:
+    from app.core.config import settings
+
+    monkeypatch.setattr(settings, "DATABASE_URL", "")
+    monkeypatch.setattr(settings, "DB_PATH", tmp_path / "admin_test.db")
+    monkeypatch.setattr(settings, "WORKSPACES_PATH", tmp_path / "workspaces")
+    monkeypatch.setattr(settings, "ADMIN_EMAILS", "admin.owner@example.com")
+    monkeypatch.setattr(settings, "ADMIN_SEED_EMAIL", "admin.owner@example.com")
+    monkeypatch.setattr(settings, "ADMIN_SEED_USERNAME", "owner.admin")
+    monkeypatch.setattr(settings, "ADMIN_SEED_PASSWORD", "OwnerPass123!")
+
+
+def test_admin_access_guard_and_aggregate_metrics(tmp_path: Path, monkeypatch):
+    """Only admin accounts can read /api/admin/metrics, and metrics contain aggregate counts only."""
+    _configure_temp_env(tmp_path, monkeypatch)
+    ensure_seed_admin_user()
+
+    # Unauthenticated request rejected
+    anon = TestClient(app)
+    assert anon.get("/api/admin/metrics").status_code == 401
+
+    # Normal user signup + upload + cleaning + draft/completed project
+    user_client = TestClient(app)
+    signup_res = user_client.post(
+        "/api/auth/signup",
+        json={
+            "email": "regular.user@example.com",
+            "username": "regular_user",
+            "password": "UserPass123!",
+            "full_name": "Regular User",
+        },
+    )
+    assert signup_res.status_code == 201, signup_res.text
+    assert signup_res.json()["user"]["role"] == "user"
+
+    # Normal user must be forbidden from admin metrics
+    assert user_client.get("/api/admin/metrics").status_code == 403
+
+    # Upload CSV dataset
+    csv_bytes = b"Region,Sales\nNorth,100\nNorth,100\nSouth,250\n"
+    up_res = user_client.post(
+        "/api/datasets/upload",
+        files={"file": ("sales_demo.csv", io.BytesIO(csv_bytes), "text/csv")},
+        data={"dataset_name": "Sales Demo"},
+    )
+    assert up_res.status_code == 201, up_res.text
+    ds_id = up_res.json()["dataset_id"]
+
+    # Apply a cleaning operation
+    clean_res = user_client.post(
+        f"/api/datasets/{ds_id}/clean/apply",
+        json={"action": "remove_duplicates", "params": {}, "approved": True},
+    )
+    assert clean_res.status_code == 200, clean_res.text
+
+    # Save a completed dashboard project
+    proj_res = user_client.post(
+        "/api/projects/save",
+        json={
+            "project_id": f"proj_{ds_id}",
+            "name": "Sales Dashboard",
+            "dataset_id": ds_id,
+            "original_filename": "sales_demo.csv",
+            "stage": "dashboard_runtime",
+            "config_substep": "review",
+            "status": "completed",
+            "theme_id": "midnight-executive",
+            "row_count": 2,
+            "column_count": 2,
+            "inspection_data": up_res.json(),
+            "dashboard_config": {"dashboard_title": "Sales Dashboard"},
+        },
+    )
+    assert proj_res.status_code in (200, 201), proj_res.text
+
+    # Login as seeded admin
+    admin_client = TestClient(app)
+    login_res = admin_client.post(
+        "/api/auth/login",
+        json={"identifier": "admin.owner@example.com", "password": "OwnerPass123!"},
+    )
+    assert login_res.status_code == 200, login_res.text
+    assert login_res.json()["user"]["role"] == "admin"
+
+    metrics_res = admin_client.get("/api/admin/metrics")
+    assert metrics_res.status_code == 200, metrics_res.text
+    body = metrics_res.json()
+    summary = body["summary"]
+
+    assert summary["total_accounts"] == 2
+    assert summary["active_accounts"] == 2
+    assert summary["logged_in_users"] == 2
+    assert summary["total_logins"] >= 2
+    assert summary["users_who_uploaded"] == 1
+    assert summary["total_datasets_uploaded"] == 1
+    assert summary["csv_uploads"] == 1
+    assert summary["users_who_cleaned"] == 1
+    assert summary["total_cleaning_operations"] == 1
+    assert summary["users_with_dashboards"] == 1
+    assert summary["total_completed_dashboards"] == 1
+    assert len(body["daily_trend"]) == 14
+
+    # Privacy check: no user PII or filenames leaked in payload
+    serialized = metrics_res.text
+    assert "regular.user@example.com" not in serialized
+    assert "sales_demo.csv" not in serialized
+
+
+def test_profile_edit_and_password_change_for_users_and_admin(tmp_path: Path, monkeypatch):
+    """Both regular users and admins can edit profile and change password safely."""
+    _configure_temp_env(tmp_path, monkeypatch)
+    ensure_seed_admin_user()
+
+    c1 = TestClient(app)
+    assert c1.post(
+        "/api/auth/signup",
+        json={
+            "email": "member@example.com",
+            "username": "member_one",
+            "password": "OldPassword123!",
+            "full_name": "Member One",
+        },
+    ).status_code == 201
+
+    # Edit profile succeeds
+    prof_res = c1.patch(
+        "/api/auth/profile",
+        json={"full_name": "Member Updated", "username": "member_updated"},
+    )
+    assert prof_res.status_code == 200, prof_res.text
+    assert prof_res.json()["user"]["full_name"] == "Member Updated"
+    assert prof_res.json()["user"]["username"] == "member_updated"
+
+    # Cannot take existing admin username
+    dup_res = c1.patch(
+        "/api/auth/profile",
+        json={"full_name": "Collision", "username": "owner.admin"},
+    )
+    assert dup_res.status_code == 409
+
+    # Wrong current password rejected
+    bad_pw = c1.post(
+        "/api/auth/change-password",
+        json={"current_password": "WrongPassword!", "new_password": "NewPassword123!"},
+    )
+    assert bad_pw.status_code == 400
+
+    # Valid password change succeeds and authenticates with new password
+    ok_pw = c1.post(
+        "/api/auth/change-password",
+        json={"current_password": "OldPassword123!", "new_password": "NewPassword123!"},
+    )
+    assert ok_pw.status_code == 200
+
+    c2 = TestClient(app)
+    assert c2.post(
+        "/api/auth/login",
+        json={"identifier": "member_updated", "password": "OldPassword123!"},
+    ).status_code == 401
+    assert c2.post(
+        "/api/auth/login",
+        json={"identifier": "member_updated", "password": "NewPassword123!"},
+    ).status_code == 200

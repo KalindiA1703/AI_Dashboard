@@ -67,6 +67,16 @@ def get_current_user(request: Request) -> AuthenticatedUser:
     return user
 
 
+def require_admin(current_user: AuthenticatedUser = Depends(get_current_user)) -> AuthenticatedUser:
+    """Ensure the authenticated user has admin privileges."""
+    if getattr(current_user, "role", "user") != "admin":
+        raise HTTPException(
+            status_code=status.HTTP_403_FORBIDDEN,
+            detail="Admin access required.",
+        )
+    return current_user
+
+
 def assert_dataset_access(dataset_id: str, current_user: AuthenticatedUser) -> Dict[str, Any]:
     """Ensure the requested dataset exists and belongs to the authenticated user's workspace."""
     storage = StorageEngine()

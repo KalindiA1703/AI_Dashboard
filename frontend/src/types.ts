@@ -8,6 +8,44 @@ export interface AuthUser {
   username: string;
   full_name: string;
   plan_tier: string;
+  role?: "user" | "admin";
+}
+
+export interface AdminMetricsSummary {
+  total_accounts: number;
+  active_accounts: number;
+  logged_in_users: number;
+  total_logins: number;
+  signups_last_24h: number;
+  signups_last_7d: number;
+  active_users_last_24h: number;
+  active_users_last_7d: number;
+  users_who_uploaded: number;
+  total_datasets_uploaded: number;
+  csv_uploads: number;
+  xlsx_uploads: number;
+  uploads_last_7d: number;
+  users_who_cleaned: number;
+  datasets_cleaned: number;
+  total_cleaning_operations: number;
+  users_with_dashboards: number;
+  total_completed_dashboards: number;
+  total_in_progress_drafts: number;
+  total_dashboard_configs: number;
+  total_feedback_submissions: number;
+}
+
+export interface AdminDailyTrendPoint {
+  date: string;
+  signups: number;
+  uploads: number;
+  dashboards: number;
+}
+
+export interface AdminMetricsResponse {
+  generated_at: string;
+  summary: AdminMetricsSummary;
+  daily_trend: AdminDailyTrendPoint[];
 }
 
 export interface AuthWorkspace {
