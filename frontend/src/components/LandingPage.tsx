@@ -20,7 +20,7 @@ export const LandingPage: React.FC<LandingPageProps> = ({ onGoToLogin }) => {
       onGoToLogin(planName, "signup");
     } else {
       setSubscriptionNotice(
-        `${planName} subscription checkout is opening soon. You can create a free account right now with Free Testing access!`
+        `${planName} subscription checkout is opening soon. You can create a free Starter account right now!`
       );
     }
   };
@@ -78,7 +78,7 @@ export const LandingPage: React.FC<LandingPageProps> = ({ onGoToLogin }) => {
             <button
               type="button"
               className="btn btn-primary"
-              onClick={() => onGoToLogin("Free Testing Plan", "signup")}
+              onClick={() => onGoToLogin("Starter Free Plan", "signup")}
               style={{ fontSize: "0.85rem", padding: "0.48rem 1.15rem" }}
             >
               Create Free Account →
@@ -90,7 +90,7 @@ export const LandingPage: React.FC<LandingPageProps> = ({ onGoToLogin }) => {
             <button
               type="button"
               className="btn btn-primary"
-              onClick={() => onGoToLogin("Free Testing Plan", "signup")}
+              onClick={() => onGoToLogin("Starter Free Plan", "signup")}
               style={{ fontSize: "0.78rem", padding: "0.42rem 0.78rem", minHeight: "38px" }}
             >
               Start Free
@@ -169,7 +169,7 @@ export const LandingPage: React.FC<LandingPageProps> = ({ onGoToLogin }) => {
                 style={{ width: "100%" }}
                 onClick={() => {
                   setMobileMenuOpen(false);
-                  onGoToLogin("Free Testing Plan", "signup");
+                  onGoToLogin("Starter Free Plan", "signup");
                 }}
               >
                 Create Free Account →
@@ -195,7 +195,7 @@ export const LandingPage: React.FC<LandingPageProps> = ({ onGoToLogin }) => {
               }}
             >
               <span className="badge-pulse-dot" />
-              V4 Executive Suite • Free Testing Open
+              V4 Executive Suite • Live Now
             </span>
 
             <h2
@@ -236,7 +236,7 @@ export const LandingPage: React.FC<LandingPageProps> = ({ onGoToLogin }) => {
               <button
                 type="button"
                 className="btn btn-primary"
-                onClick={() => onGoToLogin("Free Testing Plan")}
+                onClick={() => onGoToLogin("Starter Free Plan")}
                 style={{
                   fontSize: "0.98rem",
                   padding: "0.8rem 1.7rem",
@@ -428,10 +428,10 @@ export const LandingPage: React.FC<LandingPageProps> = ({ onGoToLogin }) => {
         <section id="pricing" className="landing-pricing-section">
           <div style={{ textAlign: "center", marginBottom: "1.75rem" }}>
             <h3 style={{ fontSize: "clamp(1.4rem, 3vw, 1.95rem)", fontWeight: 800, letterSpacing: "-0.02em", marginBottom: "0.5rem" }}>
-              Simple Plans — Free During Testing Phase
+              Simple, Transparent Plans
             </h3>
             <p style={{ color: "var(--text-secondary)", fontSize: "0.95rem", marginBottom: "1.1rem" }}>
-              Start free right now while we are in active testing. Upgrade seamlessly when subscription tiers roll out.
+              Start free right away and upgrade seamlessly as your analytics needs grow.
             </p>
 
             {/* Billing Cycle Switch */}
@@ -458,25 +458,25 @@ export const LandingPage: React.FC<LandingPageProps> = ({ onGoToLogin }) => {
           {subscriptionNotice && (
             <div className="alert-banner" style={{ maxWidth: "780px", margin: "0 auto 1.5rem", background: "rgba(99, 102, 241, 0.14)", borderColor: "rgba(99, 102, 241, 0.4)", justifyContent: "space-between", alignItems: "center", flexWrap: "wrap", gap: "0.75rem" }}>
               <span style={{ fontSize: "0.88rem" }}>{subscriptionNotice}</span>
-              <button type="button" className="btn btn-primary" style={{ fontSize: "0.8rem", padding: "0.35rem 0.8rem" }} onClick={() => onGoToLogin("Free Testing Plan")}>
+              <button type="button" className="btn btn-primary" style={{ fontSize: "0.8rem", padding: "0.35rem 0.8rem" }} onClick={() => onGoToLogin("Starter Free Plan")}>
                 Sign In Free →
               </button>
             </div>
           )}
 
           <div className="landing-pricing-grid">
-            {/* Plan 1: Free Testing */}
+            {/* Plan 1: Starter Free */}
             <div className="card" style={{ padding: "1.75rem", display: "flex", flexDirection: "column", justifyContent: "space-between", borderColor: "rgba(16, 185, 129, 0.45)" }}>
               <div>
                 <div style={{ display: "flex", justifyContent: "space-between", alignItems: "center", marginBottom: "0.75rem" }}>
-                  <span style={{ fontWeight: 700, fontSize: "1.1rem" }}>Starter • Free Beta</span>
+                  <span style={{ fontWeight: 700, fontSize: "1.1rem" }}>Starter • Free</span>
                   <span className="badge badge-secure" style={{ fontSize: "0.7rem" }}>ACTIVE NOW</span>
                 </div>
                 <div style={{ fontSize: "2.2rem", fontWeight: 800, marginBottom: "0.25rem" }}>
                   ₹0 <span style={{ fontSize: "0.85rem", fontWeight: 500, color: "var(--text-muted)" }}>/ month</span>
                 </div>
                 <p style={{ fontSize: "0.85rem", color: "var(--text-secondary)", marginBottom: "1.25rem" }}>
-                  Full testing access for individuals exploring local AI data cleaning & dashboards.
+                  Full core access for individuals exploring local AI data cleaning & dashboards.
                 </p>
                 <ul style={{ listStyle: "none", display: "flex", flexDirection: "column", gap: "0.55rem", fontSize: "0.85rem", color: "var(--text-secondary)", marginBottom: "1.5rem" }}>
                   <li>✓ CSV & Excel up to 250,000 rows</li>
@@ -489,9 +489,9 @@ export const LandingPage: React.FC<LandingPageProps> = ({ onGoToLogin }) => {
                 type="button"
                 className="btn btn-primary"
                 style={{ width: "100%", background: "var(--accent-emerald)" }}
-                onClick={() => handlePlanSelect("Starter (Free Testing)", true)}
+                onClick={() => handlePlanSelect("Starter Free Plan", true)}
               >
-                Start Free Testing →
+                Get Started Free →
               </button>
             </div>
 
@@ -515,14 +515,14 @@ export const LandingPage: React.FC<LandingPageProps> = ({ onGoToLogin }) => {
                   </span>
                 </div>
                 <div style={{ fontSize: "2.2rem", fontWeight: 800, marginBottom: "0.25rem" }}>
-                  {billingCycle === "monthly" ? "₹1,499" : "₹1,199"}{" "}
+                  {billingCycle === "monthly" ? "₹149" : "₹119"}{" "}
                   <span style={{ fontSize: "0.85rem", fontWeight: 500, color: "var(--text-muted)" }}>/ month</span>
                 </div>
                 <p style={{ fontSize: "0.85rem", color: "var(--text-secondary)", marginBottom: "1.25rem" }}>
                   For power analysts & consultants building recurring executive client reports.
                 </p>
                 <ul style={{ listStyle: "none", display: "flex", flexDirection: "column", gap: "0.55rem", fontSize: "0.85rem", color: "var(--text-secondary)", marginBottom: "1.5rem" }}>
-                  <li>✓ Everything in Starter Free Beta</li>
+                  <li>✓ Everything in Starter Free</li>
                   <li>✓ Multi-Sheet Workbook Pipelines</li>
                   <li>✓ Custom Branded Logo & Executive Exports</li>
                   <li>✓ Priority Support & Future Cloud Sync</li>
