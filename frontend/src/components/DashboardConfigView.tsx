@@ -3425,6 +3425,7 @@ export function DashboardConfigView({
                           )
                         }
                         placeholder="Chart Title"
+                        className="chart-title-inline-input"
                         style={{
                           background: "transparent",
                           border: "none",
@@ -3434,7 +3435,6 @@ export function DashboardConfigView({
                           fontWeight: 600,
                           padding: "0.15rem 0.25rem",
                           outline: "none",
-                          width: "300px",
                         }}
                       />
                     </div>
@@ -3580,10 +3580,8 @@ export function DashboardConfigView({
                   {/* Recommendation Card & SVG Preview */}
                   {hasRecommendation && (
                     <div
+                      className="two-col-grid"
                       style={{
-                        display: "grid",
-                        gridTemplateColumns: "1fr 1fr",
-                        gap: "1.25rem",
                         background: "rgba(0,0,0,0.25)",
                         border: `1px solid ${theme.palette.border}`,
                         borderRadius: "var(--radius-md)",
@@ -3895,13 +3893,7 @@ export function DashboardConfigView({
                             </span>
                           </div>
 
-                          <div
-                            style={{
-                              display: "grid",
-                              gridTemplateColumns: "repeat(3, 1fr)",
-                              gap: "0.4rem 0.6rem",
-                            }}
-                          >
+                          <div className="three-col-checks">
                             <label style={{ display: "flex", alignItems: "center", gap: "0.35rem", fontSize: "0.72rem", color: theme.palette.textSecondary, cursor: "pointer" }}>
                               <input
                                 type="checkbox"
@@ -4587,10 +4579,8 @@ export function DashboardConfigView({
 
           {/* Configuration Summary Grids */}
           <div
+            className="two-col-grid"
             style={{
-              display: "grid",
-              gridTemplateColumns: "1fr 1fr",
-              gap: "1.25rem",
               marginBottom: "1.5rem",
             }}
           >

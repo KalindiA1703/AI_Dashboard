@@ -369,11 +369,8 @@ export function App() {
       {/* Floating Toast Notification */}
       {toastMessage && (
         <div
+          className="app-toast"
           style={{
-            position: "fixed",
-            bottom: "24px",
-            right: "24px",
-            zIndex: 9999,
             background: "rgba(17, 24, 39, 0.95)",
             backdropFilter: "blur(12px)",
             border: "1px solid var(--accent-indigo)",

@@ -7,8 +7,10 @@ interface LandingPageProps {
 export const LandingPage: React.FC<LandingPageProps> = ({ onGoToLogin }) => {
   const [billingCycle, setBillingCycle] = useState<"monthly" | "annual">("monthly");
   const [subscriptionNotice, setSubscriptionNotice] = useState<string | null>(null);
+  const [mobileMenuOpen, setMobileMenuOpen] = useState(false);
 
   const scrollToSection = (id: string) => {
+    setMobileMenuOpen(false);
     const el = document.getElementById(id);
     if (el) el.scrollIntoView({ behavior: "smooth" });
   };
@@ -24,10 +26,10 @@ export const LandingPage: React.FC<LandingPageProps> = ({ onGoToLogin }) => {
   };
 
   return (
-    <div style={{ minHeight: "100vh", display: "flex", flexDirection: "column" }}>
+    <div className="landing-shell">
       {/* Top Landing Navbar */}
       <header className="app-header">
-        <div className="header-content" style={{ gap: "1rem", flexWrap: "wrap" }}>
+        <div className="header-content landing-header-content">
           <div className="logo-group">
             <div className="logo-icon">
               <svg width="22" height="22" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2.2" strokeLinecap="round" strokeLinejoin="round">
@@ -35,12 +37,12 @@ export const LandingPage: React.FC<LandingPageProps> = ({ onGoToLogin }) => {
                 <path d="m19 9-5 5-4-4-3 3" />
               </svg>
             </div>
-            <div>
+            <div style={{ minWidth: 0 }}>
               <h1 className="logo-title">AI-Guided Analytics Platform</h1>
             </div>
           </div>
 
-          <nav style={{ display: "flex", alignItems: "center", gap: "1.5rem", flexWrap: "wrap" }}>
+          <nav className="landing-nav desktop-only-flex">
             <button
               type="button"
               onClick={() => scrollToSection("features")}
@@ -64,7 +66,7 @@ export const LandingPage: React.FC<LandingPageProps> = ({ onGoToLogin }) => {
             </button>
           </nav>
 
-          <div style={{ display: "flex", alignItems: "center", gap: "0.65rem" }}>
+          <div className="landing-auth-actions desktop-only-flex">
             <button
               type="button"
               className="btn btn-secondary"
@@ -82,23 +84,105 @@ export const LandingPage: React.FC<LandingPageProps> = ({ onGoToLogin }) => {
               Create Free Account →
             </button>
           </div>
+
+          {/* Mobile Compact Header Actions (hidden on desktop) */}
+          <div className="mobile-only-flex" style={{ alignItems: "center", gap: "0.45rem", flexShrink: 0 }}>
+            <button
+              type="button"
+              className="btn btn-primary"
+              onClick={() => onGoToLogin("Free Testing Plan", "signup")}
+              style={{ fontSize: "0.78rem", padding: "0.42rem 0.78rem", minHeight: "38px" }}
+            >
+              Start Free
+            </button>
+            <button
+              type="button"
+              className="mobile-menu-btn"
+              aria-label="Open navigation menu"
+              aria-expanded={mobileMenuOpen}
+              onClick={() => setMobileMenuOpen((prev) => !prev)}
+            >
+              <svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2.2" strokeLinecap="round">
+                <line x1="3" y1="6" x2="21" y2="6" />
+                <line x1="3" y1="12" x2="21" y2="12" />
+                <line x1="3" y1="18" x2="21" y2="18" />
+              </svg>
+            </button>
+          </div>
         </div>
       </header>
+
+      {/* Mobile Slide-Over Menu (only rendered when open on mobile) */}
+      {mobileMenuOpen && (
+        <div className="mobile-drawer-overlay" onClick={() => setMobileMenuOpen(false)}>
+          <div className="mobile-drawer-sheet" onClick={(e) => e.stopPropagation()}>
+            <div style={{ display: "flex", alignItems: "center", justifyContent: "space-between", paddingBottom: "0.65rem", borderBottom: "1px solid var(--border-subtle)" }}>
+              <span style={{ fontWeight: 700, fontSize: "0.95rem", color: "var(--text-primary)" }}>Menu</span>
+              <button
+                type="button"
+                className="mobile-menu-btn"
+                aria-label="Close navigation menu"
+                onClick={() => setMobileMenuOpen(false)}
+              >
+                ✕
+              </button>
+            </div>
+            <button
+              type="button"
+              className="btn btn-secondary"
+              style={{ width: "100%", justifyContent: "flex-start" }}
+              onClick={() => scrollToSection("features")}
+            >
+              ✨ What It Does
+            </button>
+            <button
+              type="button"
+              className="btn btn-secondary"
+              style={{ width: "100%", justifyContent: "flex-start" }}
+              onClick={() => scrollToSection("workflow")}
+            >
+              🧭 How It Works
+            </button>
+            <button
+              type="button"
+              className="btn btn-secondary"
+              style={{ width: "100%", justifyContent: "flex-start" }}
+              onClick={() => scrollToSection("pricing")}
+            >
+              💳 Pricing & Plans
+            </button>
+            <div style={{ borderTop: "1px solid var(--border-subtle)", paddingTop: "0.75rem", marginTop: "0.25rem", display: "flex", flexDirection: "column", gap: "0.6rem" }}>
+              <button
+                type="button"
+                className="btn btn-secondary"
+                style={{ width: "100%" }}
+                onClick={() => {
+                  setMobileMenuOpen(false);
+                  onGoToLogin(undefined, "login");
+                }}
+              >
+                Sign In
+              </button>
+              <button
+                type="button"
+                className="btn btn-primary"
+                style={{ width: "100%" }}
+                onClick={() => {
+                  setMobileMenuOpen(false);
+                  onGoToLogin("Free Testing Plan", "signup");
+                }}
+              >
+                Create Free Account →
+              </button>
+            </div>
+          </div>
+        </div>
+      )}
 
       {/* Main Content */}
       <main style={{ flex: 1 }}>
         {/* HERO SECTION */}
-        <section
-          style={{
-            maxWidth: "1320px",
-            margin: "0 auto",
-            padding: "4rem 2rem 3rem",
-            display: "grid",
-            gridTemplateColumns: "repeat(auto-fit, minmax(340px, 1fr))",
-            gap: "2.5rem",
-            alignItems: "center",
-          }}
-        >
+        <section className="landing-hero">
           <div>
             <span
               className="badge badge-secure"
@@ -148,7 +232,7 @@ export const LandingPage: React.FC<LandingPageProps> = ({ onGoToLogin }) => {
               An AI-guided, local-first analytics workspace for Sales, Marketing, HR, and Economic datasets. Clean irregularities with full Undo safety, build verified business KPIs, and launch interactive 2D & 3D dashboards without writing a single line of code.
             </p>
 
-            <div style={{ display: "flex", gap: "0.85rem", flexWrap: "wrap", marginBottom: "1.5rem" }}>
+            <div className="landing-hero-cta" style={{ display: "flex", gap: "0.85rem", flexWrap: "wrap", marginBottom: "1.5rem" }}>
               <button
                 type="button"
                 className="btn btn-primary"
@@ -188,7 +272,7 @@ export const LandingPage: React.FC<LandingPageProps> = ({ onGoToLogin }) => {
               padding: "1.5rem",
             }}
           >
-            <div style={{ display: "flex", justifyContent: "space-between", alignItems: "center", marginBottom: "1.1rem" }}>
+            <div style={{ display: "flex", justifyContent: "space-between", alignItems: "center", flexWrap: "wrap", gap: "0.5rem", marginBottom: "1.1rem" }}>
               <div style={{ fontSize: "0.85rem", fontWeight: 700, color: "var(--text-primary)" }}>
                 Executive Sales & Marketing Snapshot
               </div>
@@ -198,7 +282,7 @@ export const LandingPage: React.FC<LandingPageProps> = ({ onGoToLogin }) => {
             </div>
 
             {/* Sample KPI Row */}
-            <div style={{ display: "grid", gridTemplateColumns: "repeat(3, 1fr)", gap: "0.65rem", marginBottom: "1.15rem" }}>
+            <div className="landing-kpi-grid">
               {[
                 { label: "Net Profit", val: "₹20.4L", color: "var(--accent-emerald)" },
                 { label: "ROAS", val: "5.40x", color: "var(--accent-cyan)" },
@@ -251,7 +335,7 @@ export const LandingPage: React.FC<LandingPageProps> = ({ onGoToLogin }) => {
               ))}
             </div>
 
-            <div style={{ display: "flex", justifyContent: "space-between", fontSize: "0.75rem", color: "var(--text-muted)" }}>
+            <div style={{ display: "flex", justifyContent: "space-between", flexWrap: "wrap", gap: "0.5rem", fontSize: "0.75rem", color: "var(--text-muted)" }}>
               <span>✓ 3,000+ rows processed locally</span>
               <span>↺ Checkpointed & Reversible</span>
             </div>
@@ -259,9 +343,9 @@ export const LandingPage: React.FC<LandingPageProps> = ({ onGoToLogin }) => {
         </section>
 
         {/* FEATURES SECTION: WHAT THIS PRODUCT DOES */}
-        <section id="features" style={{ maxWidth: "1320px", margin: "0 auto", padding: "3rem 2rem" }}>
+        <section id="features" className="landing-section">
           <div style={{ textAlign: "center", marginBottom: "2.25rem" }}>
-            <h3 style={{ fontSize: "1.9rem", fontWeight: 800, letterSpacing: "-0.02em", marginBottom: "0.5rem" }}>
+            <h3 style={{ fontSize: "clamp(1.35rem, 3vw, 1.9rem)", fontWeight: 800, letterSpacing: "-0.02em", marginBottom: "0.5rem" }}>
               Everything You Need — From Raw Spreadsheet to Executive Story
             </h3>
             <p style={{ color: "var(--text-secondary)", maxWidth: "680px", margin: "0 auto", fontSize: "0.95rem" }}>
@@ -269,7 +353,7 @@ export const LandingPage: React.FC<LandingPageProps> = ({ onGoToLogin }) => {
             </p>
           </div>
 
-          <div style={{ display: "grid", gridTemplateColumns: "repeat(auto-fit, minmax(290px, 1fr))", gap: "1.25rem" }}>
+          <div className="landing-features-grid">
             {[
               {
                 icon: "⚡",
@@ -314,21 +398,14 @@ export const LandingPage: React.FC<LandingPageProps> = ({ onGoToLogin }) => {
         </section>
 
         {/* WORKFLOW STRIP */}
-        <section id="workflow" style={{ maxWidth: "1320px", margin: "0 auto", padding: "2rem 2rem 3rem" }}>
-          <div
-            className="card"
-            style={{
-              padding: "1.75rem 2rem",
-              background: "rgba(24, 34, 52, 0.7)",
-              borderColor: "var(--border-subtle)",
-            }}
-          >
+        <section id="workflow" className="landing-workflow-section">
+          <div className="card landing-workflow-card">
             <div style={{ textAlign: "center", marginBottom: "1.5rem" }}>
               <h3 style={{ fontSize: "1.4rem", fontWeight: 700, margin: 0 }}>
                 4 Simple Steps to Your Live Dashboard
               </h3>
             </div>
-            <div style={{ display: "grid", gridTemplateColumns: "repeat(auto-fit, minmax(200px, 1fr))", gap: "1rem" }}>
+            <div className="landing-workflow-grid">
               {[
                 { step: "01", title: "Upload CSV or Excel", desc: "Supports up to 50 MiB & 250,000 rows with auto-encoding & multi-sheet support." },
                 { step: "02", title: "Clean & Transform", desc: "Review highlighted data issues step-by-step with preview & unlimited Undo." },
@@ -348,9 +425,9 @@ export const LandingPage: React.FC<LandingPageProps> = ({ onGoToLogin }) => {
         </section>
 
         {/* PRICING & SUBSCRIPTION SECTION */}
-        <section id="pricing" style={{ maxWidth: "1320px", margin: "0 auto", padding: "2.5rem 2rem 4.5rem" }}>
+        <section id="pricing" className="landing-pricing-section">
           <div style={{ textAlign: "center", marginBottom: "1.75rem" }}>
-            <h3 style={{ fontSize: "1.95rem", fontWeight: 800, letterSpacing: "-0.02em", marginBottom: "0.5rem" }}>
+            <h3 style={{ fontSize: "clamp(1.4rem, 3vw, 1.95rem)", fontWeight: 800, letterSpacing: "-0.02em", marginBottom: "0.5rem" }}>
               Simple Plans — Free During Testing Phase
             </h3>
             <p style={{ color: "var(--text-secondary)", fontSize: "0.95rem", marginBottom: "1.1rem" }}>
@@ -379,7 +456,7 @@ export const LandingPage: React.FC<LandingPageProps> = ({ onGoToLogin }) => {
           </div>
 
           {subscriptionNotice && (
-            <div className="alert-banner" style={{ maxWidth: "780px", margin: "0 auto 1.5rem", background: "rgba(99, 102, 241, 0.14)", borderColor: "rgba(99, 102, 241, 0.4)", justifyContent: "space-between", alignItems: "center" }}>
+            <div className="alert-banner" style={{ maxWidth: "780px", margin: "0 auto 1.5rem", background: "rgba(99, 102, 241, 0.14)", borderColor: "rgba(99, 102, 241, 0.4)", justifyContent: "space-between", alignItems: "center", flexWrap: "wrap", gap: "0.75rem" }}>
               <span style={{ fontSize: "0.88rem" }}>{subscriptionNotice}</span>
               <button type="button" className="btn btn-primary" style={{ fontSize: "0.8rem", padding: "0.35rem 0.8rem" }} onClick={() => onGoToLogin("Free Testing Plan")}>
                 Sign In Free →
@@ -387,7 +464,7 @@ export const LandingPage: React.FC<LandingPageProps> = ({ onGoToLogin }) => {
             </div>
           )}
 
-          <div style={{ display: "grid", gridTemplateColumns: "repeat(auto-fit, minmax(290px, 1fr))", gap: "1.5rem", alignItems: "stretch" }}>
+          <div className="landing-pricing-grid">
             {/* Plan 1: Free Testing */}
             <div className="card" style={{ padding: "1.75rem", display: "flex", flexDirection: "column", justifyContent: "space-between", borderColor: "rgba(16, 185, 129, 0.45)" }}>
               <div>
@@ -497,13 +574,7 @@ export const LandingPage: React.FC<LandingPageProps> = ({ onGoToLogin }) => {
       </main>
 
       {/* Footer */}
-      <footer
-        style={{
-          borderTop: "1px solid var(--border-subtle)",
-          padding: "1.5rem 2rem",
-          background: "rgba(11, 15, 25, 0.9)",
-        }}
-      >
+      <footer className="landing-footer">
         <div
           style={{
             maxWidth: "1320px",

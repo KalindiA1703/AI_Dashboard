@@ -1489,6 +1489,7 @@ ${analysisReport.methodology_and_limitations.map((m) => `• ${m}`).join("\n")}
       {/* -------------------------------------------------------------------- */}
       {kpiSlots.length > 0 && (
         <div
+          className="dashboard-kpi-grid"
           style={{
             display: "grid",
             gridTemplateColumns: `repeat(${layout.kpi_columns || (kpiSlots.length <= 3 ? kpiSlots.length : Math.min(kpiSlots.length, 4))}, 1fr)`,
@@ -1573,6 +1574,7 @@ ${analysisReport.methodology_and_limitations.map((m) => `• ${m}`).join("\n")}
       {/* 4. BALANCED EXECUTIVE CHARTS GRID                                    */}
       {/* -------------------------------------------------------------------- */}
       <div
+        className="dashboard-charts-grid"
         style={{
           display: "grid",
           gridTemplateColumns:
@@ -1595,14 +1597,13 @@ ${analysisReport.methodology_and_limitations.map((m) => `• ${m}`).join("\n")}
           return (
             <div
               key={chart.id}
-              className="card"
+              className={shouldSpanFull ? "card dashboard-chart-card-span" : "card"}
               style={{
                 padding: layout.density === "compact" ? "1.1rem" : "1.35rem",
                 background: theme.palette.cardBg,
                 borderColor: theme.palette.border,
                 borderRadius: "var(--radius-lg)",
                 boxShadow: "0 6px 20px rgba(0,0,0,0.18)",
-                gridColumn: shouldSpanFull ? "span 2" : undefined,
               }}
             >
               <div
@@ -1610,6 +1611,7 @@ ${analysisReport.methodology_and_limitations.map((m) => `• ${m}`).join("\n")}
                   display: "flex",
                   alignItems: "center",
                   justifyContent: "space-between",
+                  flexWrap: "wrap",
                   marginBottom: "0.85rem",
                   gap: "0.5rem",
                 }}
@@ -1659,6 +1661,7 @@ ${analysisReport.methodology_and_limitations.map((m) => `• ${m}`).join("\n")}
       {/* -------------------------------------------------------------------- */}
       {isAiEditorOpen && (
         <div
+          className="modal-backdrop-responsive"
           style={{
             position: "fixed",
             top: 0,
@@ -1675,7 +1678,7 @@ ${analysisReport.methodology_and_limitations.map((m) => `• ${m}`).join("\n")}
           }}
         >
           <div
-            className="card"
+            className="card modal-card-responsive"
             style={{
               width: "100%",
               maxWidth: "960px",
@@ -1893,6 +1896,7 @@ ${analysisReport.methodology_and_limitations.map((m) => `• ${m}`).join("\n")}
       {/* -------------------------------------------------------------------- */}
       {isEditDashboardOpen && (
         <div
+          className="modal-backdrop-responsive"
           style={{
             position: "fixed",
             top: 0,
@@ -1909,7 +1913,7 @@ ${analysisReport.methodology_and_limitations.map((m) => `• ${m}`).join("\n")}
           }}
         >
           <div
-            className="card"
+            className="card modal-card-responsive"
             style={{
               width: "100%",
               maxWidth: "840px",
@@ -2342,13 +2346,7 @@ ${analysisReport.methodology_and_limitations.map((m) => `• ${m}`).join("\n")}
                   />
                 </div>
 
-                <div
-                  style={{
-                    display: "grid",
-                    gridTemplateColumns: "1fr 1fr",
-                    gap: "1.25rem",
-                  }}
-                >
+                <div className="two-col-grid">
                   <div>
                     <label
                       style={{
@@ -2460,6 +2458,7 @@ ${analysisReport.methodology_and_limitations.map((m) => `• ${m}`).join("\n")}
       {/* -------------------------------------------------------------------- */}
       {isReportOpen && (
         <div
+          className="modal-backdrop-responsive"
           style={{
             position: "fixed",
             top: 0,
@@ -2476,7 +2475,7 @@ ${analysisReport.methodology_and_limitations.map((m) => `• ${m}`).join("\n")}
           }}
         >
           <div
-            className="card"
+            className="card modal-card-responsive"
             style={{
               width: "100%",
               maxWidth: "960px",

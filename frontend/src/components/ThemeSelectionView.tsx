@@ -155,7 +155,7 @@ export const ThemeSelectionView: React.FC<ThemeSelectionViewProps> = ({
       </div>
 
       {/* Main Grid: Compact Theme List & Clean Live Preview */}
-      <div style={{ display: "grid", gridTemplateColumns: "repeat(auto-fit, minmax(360px, 1fr))", gap: "1.5rem", marginBottom: "2rem" }}>
+      <div className="theme-selection-grid">
         {/* Left Column: Compact Theme Cards */}
         <div style={{ display: "flex", flexDirection: "column", gap: "0.85rem" }}>
           <h3 style={{ fontSize: "1.1rem", fontWeight: 700, marginBottom: "0.15rem" }}>
@@ -260,7 +260,7 @@ export const ThemeSelectionView: React.FC<ThemeSelectionViewProps> = ({
             }}
           >
             {/* Preview Header */}
-            <div style={{ display: "flex", justifyContent: "space-between", alignItems: "center", marginBottom: "1.25rem", paddingBottom: "0.85rem", borderBottom: `1px solid ${activeTheme.palette.border}` }}>
+            <div style={{ display: "flex", justifyContent: "space-between", alignItems: "center", flexWrap: "wrap", gap: "0.5rem", marginBottom: "1.25rem", paddingBottom: "0.85rem", borderBottom: `1px solid ${activeTheme.palette.border}` }}>
               <h4 style={{ fontSize: "1.15rem", fontWeight: 700, color: activeTheme.palette.textPrimary, margin: 0 }}>
                 {inspection.dataset_name}
               </h4>
@@ -280,7 +280,7 @@ export const ThemeSelectionView: React.FC<ThemeSelectionViewProps> = ({
             </div>
 
             {/* Clean Sample Metric Cards */}
-            <div style={{ display: "grid", gridTemplateColumns: "1fr 1fr", gap: "1rem", marginBottom: "1.25rem" }}>
+            <div className="two-col-grid" style={{ gap: "1rem", marginBottom: "1.25rem" }}>
               <div
                 style={{
                   background: activeTheme.palette.cardBg,

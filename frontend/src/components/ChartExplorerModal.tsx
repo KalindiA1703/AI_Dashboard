@@ -127,6 +127,7 @@ export function ChartExplorerModal({
       role="dialog"
       aria-modal="true"
       aria-labelledby="chart-explorer-title"
+      className="modal-backdrop-responsive"
       style={{
         position: "fixed",
         inset: 0,
@@ -147,7 +148,7 @@ export function ChartExplorerModal({
       }}
     >
       <div
-        className="card"
+        className="card modal-card-responsive"
         style={{
           width: "95vw",
           maxWidth: "1640px",

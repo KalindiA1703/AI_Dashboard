@@ -148,7 +148,7 @@ export function RecentProjectsView({ onResumeProject, onRefreshTrigger }: Recent
         </div>
 
         {/* Filter Controls & Refresh */}
-        <div style={{ display: "flex", alignItems: "center", gap: "0.5rem" }}>
+        <div style={{ display: "flex", alignItems: "center", gap: "0.5rem", flexWrap: "wrap" }}>
           {(["all", "draft", "completed"] as const).map((f) => (
             <button
               key={f}
@@ -220,13 +220,7 @@ export function RecentProjectsView({ onResumeProject, onRefreshTrigger }: Recent
           </p>
         </div>
       ) : (
-        <div
-          style={{
-            display: "grid",
-            gridTemplateColumns: "repeat(auto-fill, minmax(340px, 1fr))",
-            gap: "1rem",
-          }}
-        >
+        <div className="recent-projects-grid">
           {filteredProjects.map((project) => {
             const isDeleting = deletingId === project.project_id;
             const stageLabel = getStageLabel(project.stage, project.config_substep);

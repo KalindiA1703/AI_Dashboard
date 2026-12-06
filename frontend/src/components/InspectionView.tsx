@@ -685,7 +685,7 @@ export const InspectionView: React.FC<InspectionViewProps> = ({
       {/* Single Clean Header Bar */}
       <div className="inspection-header">
         <div>
-          <div style={{ display: "flex", alignItems: "center", gap: "0.75rem", marginBottom: "0.35rem" }}>
+          <div style={{ display: "flex", alignItems: "center", flexWrap: "wrap", gap: "0.75rem", marginBottom: "0.35rem" }}>
             <h2 className="dataset-title">{inspection.dataset_name}</h2>
             <span className="badge badge-secure">
               {stateIndex === 0 ? "Original File" : `${stateIndex} Fix${stateIndex === 1 ? "" : "es"} Applied`}
@@ -764,7 +764,7 @@ export const InspectionView: React.FC<InspectionViewProps> = ({
           }}
         >
           <div>
-            <div style={{ display: "flex", alignItems: "center", gap: "0.55rem", fontWeight: 700, fontSize: "0.95rem", color: "var(--text-primary)" }}>
+            <div style={{ display: "flex", alignItems: "center", flexWrap: "wrap", gap: "0.55rem", fontWeight: 700, fontSize: "0.95rem", color: "var(--text-primary)" }}>
               <span>⚡ Advanced-Level Data Detected — Now Advanced Level Mode is ON</span>
               <span className="badge badge-secure" style={{ background: "rgba(99, 102, 241, 0.25)", color: "#c7d2fe" }}>
                 ADVANCED MODE

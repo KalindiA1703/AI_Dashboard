@@ -244,7 +244,7 @@ export const FeedbackModal: React.FC<FeedbackModalProps> = ({
 
   return (
     <div
-      className="no-print"
+      className="no-print modal-backdrop-responsive"
       style={{
         position: "fixed",
         inset: 0,
@@ -262,6 +262,7 @@ export const FeedbackModal: React.FC<FeedbackModalProps> = ({
         role="dialog"
         aria-modal="true"
         aria-labelledby="feedback-modal-title"
+        className="modal-card-responsive"
         onClick={(e) => e.stopPropagation()}
         style={{
           width: "100%",

@@ -363,10 +363,8 @@ export function ThreeDChartCanvas({
 
   return (
     <div
+      className="threed-canvas-wrapper"
       style={{
-        position: "relative",
-        width: "100%",
-        height: "460px",
         borderRadius: "var(--radius-lg, 14px)",
         overflow: "hidden",
         border: `1px solid ${theme.palette.border}`,
@@ -560,26 +558,7 @@ export function ThreeDChartCanvas({
 
       {/* Top Right: Interactive Glassmorphic Legend */}
       {showLegend && modelData.nodes.length > 0 && (
-        <div
-          style={{
-            position: "absolute",
-            top: "14px",
-            right: "14px",
-            maxHeight: "260px",
-            width: "220px",
-            overflowY: "auto",
-            background: "rgba(15, 23, 42, 0.88)",
-            backdropFilter: "blur(12px)",
-            border: "1px solid rgba(255, 255, 255, 0.14)",
-            borderRadius: "10px",
-            padding: "10px 12px",
-            display: "flex",
-            flexDirection: "column",
-            gap: "6px",
-            zIndex: 15,
-            boxShadow: "0 10px 30px rgba(0,0,0,0.5)",
-          }}
-        >
+        <div className="threed-legend-panel">
           <div
             style={{
               fontSize: "0.7rem",

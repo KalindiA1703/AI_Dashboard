@@ -116,10 +116,10 @@ export const LoginPage: React.FC<LoginPageProps> = ({
   };
 
   return (
-    <div style={{ minHeight: "100vh", display: "flex", flexDirection: "column" }}>
+    <div className="login-shell">
       {/* Top Bar */}
       <header className="app-header">
-        <div className="header-content">
+        <div className="header-content" style={{ gap: "0.65rem", flexWrap: "wrap" }}>
           <div className="logo-group" onClick={onBackToLanding} style={{ cursor: "pointer" }}>
             <div className="logo-icon">
               <svg width="22" height="22" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2.2" strokeLinecap="round" strokeLinejoin="round">
@@ -127,7 +127,7 @@ export const LoginPage: React.FC<LoginPageProps> = ({
                 <path d="m19 9-5 5-4-4-3 3" />
               </svg>
             </div>
-            <div>
+            <div style={{ minWidth: 0 }}>
               <h1 className="logo-title">AI-Guided Analytics Platform</h1>
             </div>
           </div>
@@ -136,7 +136,7 @@ export const LoginPage: React.FC<LoginPageProps> = ({
             type="button"
             className="btn btn-secondary"
             onClick={onBackToLanding}
-            style={{ fontSize: "0.85rem", padding: "0.45rem 0.95rem" }}
+            style={{ fontSize: "0.85rem", padding: "0.45rem 0.95rem", whiteSpace: "nowrap", flexShrink: 0 }}
           >
             ← Back to Home
           </button>
@@ -150,15 +150,12 @@ export const LoginPage: React.FC<LoginPageProps> = ({
           display: "flex",
           alignItems: "center",
           justifyContent: "center",
-          padding: "2rem 1rem",
+          padding: "1.5rem 1rem",
         }}
       >
         <div
-          className="card"
+          className="card login-card"
           style={{
-            width: "100%",
-            maxWidth: "460px",
-            padding: "2rem 2.25rem",
             background: "linear-gradient(160deg, rgba(24, 34, 52, 0.96), rgba(15, 23, 42, 0.96))",
             border: "1px solid rgba(99, 102, 241, 0.35)",
             boxShadow: "0 20px 50px rgba(0, 0, 0, 0.5)",

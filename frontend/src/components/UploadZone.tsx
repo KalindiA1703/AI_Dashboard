@@ -281,6 +281,7 @@ export const UploadZone: React.FC<UploadZoneProps> = ({ onUploadSuccess }) => {
           <div style={{ display: "flex", gap: "0.85rem", alignItems: "center", flexWrap: "wrap" }}>
             <input
               type="text"
+              className="upload-label-input"
               placeholder="Dataset label (optional)"
               value={datasetName}
               onChange={(e) => setDatasetName(e.target.value)}
@@ -292,7 +293,6 @@ export const UploadZone: React.FC<UploadZoneProps> = ({ onUploadSuccess }) => {
                 color: "var(--text-primary)",
                 fontSize: "0.95rem",
                 outline: "none",
-                minWidth: "260px"
               }}
             />
             <button
