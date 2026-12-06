@@ -4,7 +4,7 @@
   "framework": "vite",
   "rewrites": [
     {
-      "source": "/(.*)",
+      "source": "/((?!sitemap\\.xml|robots\\.txt|manifest\\.webmanifest|app-icon\\.svg|favicon\\.svg|icons\\.svg).*)",
       "destination": "/index.html"
     }
   ]
