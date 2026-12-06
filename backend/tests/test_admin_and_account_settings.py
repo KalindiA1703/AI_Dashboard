@@ -222,3 +222,29 @@ def test_existing_admin_password_syncs_once_from_seed_env(tmp_path: Path, monkey
         "/api/auth/login",
         json={"identifier": "admin.owner@example.com", "password": "CustomUiPass456!"},
     ).status_code == 200
+
+
+def test_admin_metrics_queries_compatible_with_psycopg_postgres(tmp_path: Path, monkeypatch):
+    """Ensure every SQL statement in get_admin_aggregate_metrics translates cleanly for psycopg PostgreSQL."""
+    from psycopg.adapt import Transformer
+    from psycopg._queries import PostgresQuery
+    from app.services.admin_service import get_admin_aggregate_metrics
+    from app.services.db import DBConnectionWrapper, _translate_qmark_to_percent
+
+    _configure_temp_env(tmp_path, monkeypatch)
+    ensure_seed_admin_user()
+
+    seen_queries: list[tuple[str, tuple]] = []
+    original_execute = DBConnectionWrapper.execute
+
+    def spy_execute(self, sql: str, params=None):
+        pg_sql = _translate_qmark_to_percent(sql)
+        pg_params = tuple(params) if params is not None else ()
+        PostgresQuery(Transformer()).convert(pg_sql, pg_params)
+        seen_queries.append((pg_sql, pg_params))
+        return original_execute(self, sql, params)
+
+    monkeypatch.setattr(DBConnectionWrapper, "execute", spy_execute)
+    metrics = get_admin_aggregate_metrics()
+    assert metrics["summary"]["total_accounts"] >= 1
+    assert len(seen_queries) >= 15

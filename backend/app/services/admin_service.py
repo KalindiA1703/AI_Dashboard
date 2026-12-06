@@ -57,11 +57,13 @@ def get_admin_aggregate_metrics() -> Dict[str, Any]:
         total_datasets_uploaded = _scalar_int(conn, "SELECT COUNT(*) FROM datasets")
         csv_uploads = _scalar_int(
             conn,
-            "SELECT COUNT(*) FROM datasets WHERE LOWER(original_filename) LIKE '%.csv'",
+            "SELECT COUNT(*) FROM datasets WHERE LOWER(original_filename) LIKE ?",
+            ("%.csv",),
         )
         xlsx_uploads = _scalar_int(
             conn,
-            "SELECT COUNT(*) FROM datasets WHERE LOWER(original_filename) LIKE '%.xlsx' OR LOWER(original_filename) LIKE '%.xls'",
+            "SELECT COUNT(*) FROM datasets WHERE LOWER(original_filename) LIKE ? OR LOWER(original_filename) LIKE ?",
+            ("%.xlsx", "%.xls"),
         )
         uploads_last_7d = _scalar_int(
             conn, "SELECT COUNT(*) FROM datasets WHERE created_at >= ?", (cutoff_7d,)
